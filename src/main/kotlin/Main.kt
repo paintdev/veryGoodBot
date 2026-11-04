@@ -15,7 +15,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.lang.NullPointerException
 
-const val appVersion = "b1.2.1-rework"
+const val appVersion = "b1.2.3-cat-moon"
 val versionString: String = System.getProperty("java.version")
 
 internal fun truncateDiscordContent(text: String, maxLength: Int = 1_800): String {
@@ -66,7 +66,7 @@ internal data class UserIdConfiguration(
     }
 
     fun canAccessAllCommands(userId: Long): Boolean = synchronized(this) {
-        !isBanned(userId) && flagsByUserId[userId].orEmpty().any {
+        !isBanned(userId) && flagsByUserId[userId].orEmpty().any { // nice
             it == UserFlag.OWNER || it == UserFlag.CO_OWNER || it == UserFlag.ALL_ACCESS
         }
     }

@@ -12,7 +12,7 @@ tasks.jar {
 }
 
 group = "gb.paintdev"
-version = "b1.2.2-cat-sun"
+version = "b1.2.3-cat-moon"
 
 repositories {
     mavenCentral()
