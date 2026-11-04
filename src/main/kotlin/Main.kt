@@ -13,9 +13,8 @@ import java.nio.file.WatchService
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.lang.NullPointerException
 
-const val appVersion = "b1.2.3-cat-moon"
+const val appVersion = "b1.2.4-cat-mars"
 val versionString: String = System.getProperty("java.version")
 
 internal fun truncateDiscordContent(text: String, maxLength: Int = 1_800): String {

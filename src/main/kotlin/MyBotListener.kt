@@ -129,14 +129,14 @@ internal class MyBotListener(
 
             event.hook.editOriginal(
                 """
-            **Bot information**
+            **Bot information** <:coolasskotlin:1567234973180756201> 
             Version: $appVersion
             Uptime: ${UptimeTracker.formattedUptime()}
             Host OS time: ${KizzysNotSoGreatDateTimeThing.currentDateTime(on = true)}
             Java version: $versionString
             Made by: [$ownerUsername](<https://discord.com/users/$ownerId>)
             Hosted by: $hosts
-            -# Written in Kotlin 😳
+            -# <:Kotlinicon:1567616300698701914> Written in Kotlin
             """.trimIndent()
             ).queue()
         }
