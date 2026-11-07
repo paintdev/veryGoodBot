@@ -1,10 +1,14 @@
+@file:Suppress("KotlinConstantConditions")
+
 package gb.paintdev
 
+import de.kizzyjune.KizzyUtil
 import net.dv8tion.jda.api.JDABuilder
 import net.dv8tion.jda.api.interactions.commands.OptionType
 import net.dv8tion.jda.api.interactions.commands.build.Commands
 import net.dv8tion.jda.api.interactions.commands.build.OptionData
 import net.dv8tion.jda.api.requests.GatewayIntent
+import net.dv8tion.jda.internal.utils.JDALogger
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -13,22 +17,19 @@ import java.nio.file.WatchService
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlin.system.exitProcess
 
-const val appVersion = "b1.2.4-cat-mars"
+const val appVersion = "b1.3.0-lunar-kiss"
 val versionString: String = System.getProperty("java.version")
-
-internal fun truncateDiscordContent(text: String, maxLength: Int = 1_800): String {
-    val safeText = text.replace("```", "'''")
-    return if (safeText.length <= maxLength) safeText else "${safeText.take(maxLength - 3)}..."
-}
 
 internal enum class UserFlag {
     OWNER,
-    CO_OWNER,
     ALL_ACCESS,
     HOST,
     ADMIN,
-    BANNED
+    BANNED,
+
+    CO_OWNER
 }
 
 internal data class BanWindow(val startsAt: Instant, val endsAt: Instant) {
@@ -48,16 +49,8 @@ internal data class UserIdConfiguration(
     val ownerId: Long
         get() = flagsByUserId.entries.single { UserFlag.OWNER in it.value }.key
 
-    val coOwnerIds: Set<Long>
-        get() = flagsByUserId.filterValues { UserFlag.CO_OWNER in it }.keys
-
     val hostIds: Set<Long>
         get() = flagsByUserId.filterValues { UserFlag.HOST in it }.keys
-
-    val bannedUserIds: Set<Long>
-        get() = synchronized(this) {
-            flagsByUserId.keys.filterTo(mutableSetOf()) { isBanned(it) }
-        }
 
     fun isBanned(userId: Long, at: Instant = Instant.now()): Boolean = synchronized(this) {
         UserFlag.BANNED in flagsByUserId[userId].orEmpty() ||
@@ -111,16 +104,33 @@ internal data class UserIdConfiguration(
         }
     }
 
+    @Synchronized
+    fun removeBan(userId: Long) {
+        val previousFlags = flagsByUserId[userId]
+        val previousWindow = banWindowsByUserId[userId]
+
+        flagsByUserId[userId] = previousFlags.orEmpty() - UserFlag.BANNED
+        banWindowsByUserId.remove(userId)
+
+        try {
+            save()
+        } catch (exception: Exception) {
+            if (previousFlags == null) flagsByUserId.remove(userId) else flagsByUserId[userId] = previousFlags
+            if (previousWindow == null) banWindowsByUserId.remove(userId) else banWindowsByUserId[userId] = previousWindow
+            throw exception
+        }
+    }
+
     private fun save() {
         val lines = flagsByUserId.map { (userId, flags) ->
-            val roleFlags = flags.mapNotNull { flag ->
+            val roleFlags = flags.map { flag ->
                 when (flag) {
                     UserFlag.OWNER -> "--owner"
-                    UserFlag.CO_OWNER -> "--co-owner"
                     UserFlag.ALL_ACCESS -> "--allAccess"
                     UserFlag.HOST -> "--host"
                     UserFlag.ADMIN -> "--admin"
                     UserFlag.BANNED -> "--banned"
+                    UserFlag.CO_OWNER -> "--co-owner"
                 }
             }
             val banWindow = banWindowsByUserId[userId]?.let {
@@ -253,11 +263,11 @@ internal fun loadUserIdConfiguration(path: Path = Path.of("userIDs.txt")): UserI
                     }
                     else -> flags += when (token) {
                         "--owner" -> UserFlag.OWNER
-                        "--co-owner" -> UserFlag.CO_OWNER
                         "--allAccess" -> UserFlag.ALL_ACCESS
                         "--host" -> UserFlag.HOST
                         "--admin" -> UserFlag.ADMIN
                         "--banned" -> UserFlag.BANNED
+                        "--co-owner" -> UserFlag.CO_OWNER
                         else -> error("Unknown flag '$token' on line ${index + 1} of ${path.fileName}")
                     }
                 }
@@ -305,7 +315,7 @@ internal fun parseBanDate(value: String, isEndDate: Boolean): Instant {
 private val WHITESPACE = Regex("\\s+")
 private val BAN_WINDOW_FLAG = Regex("--banned-from-(.+)-to-(.+)")
 private val UNIX_TIMESTAMP = Regex("\\d{1,19}")
-private val DATE_VALUE = Regex("(\\d{2})-(\\d{2})-(\\d{4})")
+private val DATE_VALUE = Regex("(\\d{2})-(\\d{2})-(\\d{4})") // Oh dear god Reg(S)Ex
 
 private fun loadDotEnv(): Map<String, String> {
     val envFile = Path.of(".env")
@@ -336,7 +346,9 @@ private fun requiredSetting(name: String, dotEnv: Map<String, String>): String =
         ?: error("$name not found in the environment or .env file")
 
 fun main() {
+    JDALogger.setFallbackLoggerEnabled(false)
     val nintendo = "switch"
+    KizzyUtil.loadWebhookUrl()
     val dotEnv = loadDotEnv()
     val token = requiredSetting("DISCORD_TOKEN", dotEnv)
     val clientId = requiredSetting("CLIENT_ID", dotEnv)
@@ -367,7 +379,7 @@ fun main() {
     } else {
         println("No nintendo switch motherfucker")
         System.err.println("No nintendo switch detected. This is a problem. Please contact the bot owner.")
-        System.exit("Fuck you".hashCode())
+        exitProcess("Fuck you".hashCode())
     }
 }
 
@@ -382,6 +394,8 @@ internal fun buildSlashCommands() = listOf(
     Commands.slash("banfrombot", "Restricts a user from using the bot")
         .addOption(OptionType.USER, "user", "User to restrict", true)
         .addOption(OptionType.STRING, "unban-date", "Optional Unix timestamp or DD-MM-YYYY when the ban ends", false),
+    Commands.slash("unbanfrombot", "Unrestricts a user from using the bot")
+        .addOption(OptionType.USER, "user", "User to unrestrict", true),
     moderationCommand("ban", "Ban a server member")
         .addOption(OptionType.STRING, "reason", "Reason for the ban", false),
     moderationCommand("warn", "Issue a server warning")

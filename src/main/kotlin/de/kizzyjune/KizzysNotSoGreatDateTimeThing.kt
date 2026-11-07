@@ -1,4 +1,4 @@
-package gb.paintdev
+package de.kizzyjune
 
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter

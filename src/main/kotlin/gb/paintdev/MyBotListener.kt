@@ -1,5 +1,6 @@
 package gb.paintdev
 
+import de.kizzyjune.KizzysNotSoGreatDateTimeThing
 import net.dv8tion.jda.api.components.label.Label
 import net.dv8tion.jda.api.components.textinput.TextInput
 import net.dv8tion.jda.api.components.textinput.TextInputStyle
@@ -41,6 +42,7 @@ internal class MyBotListener(
             "shutdown" -> shutdownBot(event)
             "garbagecollection" -> requestGarbageCollection(event)
             "banfrombot" -> banUserFromBot(event)
+            "unbanfrombot" -> unbanUserFromBot(event)
             "ban", "warn", "mute", "kick", "unban", "unwarn", "unmute" -> moderateServer(event)
             "setstatus" -> setBotStatus(event)
         }
@@ -105,7 +107,7 @@ internal class MyBotListener(
 
     private fun replyWithBotInfo(event: SlashCommandInteractionEvent) {
         val ownerId = userIdConfiguration.ownerId
-        val userIds = (setOf(ownerId) + userIdConfiguration.coOwnerIds + userIdConfiguration.hostIds).toSet()
+        val userIds = setOf(ownerId) + userIdConfiguration.hostIds
         val usernames = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
         event.deferReply().queue()
@@ -114,12 +116,6 @@ internal class MyBotListener(
             if (remaining.decrementAndGet() != 0) return
 
             val ownerUsername = usernames.getValue(ownerId)
-            val coOwners = userIdConfiguration.coOwnerIds
-                .takeIf { it.isNotEmpty() }
-                ?.joinToString(", ") { id ->
-                    "[${usernames.getValue(id)}](<https://discord.com/users/$id>)"
-                }
-                ?: "Not configured"
             val hosts = userIdConfiguration.hostIds
                 .takeIf { it.isNotEmpty() }
                 ?.joinToString(", ") { id ->
@@ -176,11 +172,13 @@ internal class MyBotListener(
             return
         }
 
-        System.out.println("Garbage collection requested by ${event.user.name} (${event.user.id})")
+        println("Garbage collection requested by ${event.user.name} (${event.user.id})")
         System.gc()
         event.reply("Garbage collection requested.").setEphemeral(true).queue()
     }
+    // The JVM will manage it for meeeeeeeeeeeeee
 
+    @Suppress("UNUSED_PARAMETER")
     private fun banUserFromBot(event: SlashCommandInteractionEvent) {
         if (!userIdConfiguration.canManageBans(event.user.idLong)) {
             event.reply("You can't access this command.").queue()
@@ -226,6 +224,35 @@ internal class MyBotListener(
                 .queue()
         } catch (exception: Exception) {
             event.reply("Could not save the ban: ${exception.message ?: exception.javaClass.simpleName}")
+                .queue()
+        }
+    }
+
+    private fun unbanUserFromBot(event: SlashCommandInteractionEvent) {
+        if (!userIdConfiguration.canManageBans(event.user.idLong)) {
+            event.reply("You can't access this command.").queue()
+            return
+        }
+
+        val targetId = event.getOption("user")?.asUser?.idLong
+        if (targetId == null) {
+            event.reply("Select a user to unban.")
+                .queue()
+            return
+        }
+
+        try {
+            if (!userIdConfiguration.isBanned(targetId)) {
+                event.reply("That user isn't banned from the bot.")
+                    .queue()
+                return
+            }
+
+            userIdConfiguration.removeBan(targetId)
+            event.reply("<@$targetId> has been unbanned from the bot.")
+                .queue()
+        } catch (exception: Exception) {
+            event.reply("Could not remove the ban: ${exception.message ?: exception.javaClass.simpleName}")
                 .queue()
         }
     }
@@ -383,7 +410,7 @@ internal class MyBotListener(
         withPublicDeferredReply(event) {
             event.jda.getGuildById(guildId)
                 ?.retrieveMemberById(targetId)
-                ?.queue(action, { failModeration(event, it) })
+                ?.queue(action) { failModeration(event, it) }
                 ?: failModeration(event, IllegalStateException("The server is no longer available."))
         }
     }

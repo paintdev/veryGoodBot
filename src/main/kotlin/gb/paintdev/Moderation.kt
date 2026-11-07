@@ -66,9 +66,6 @@ internal class WarningStore(private val path: Path = Path.of("warnings.txt")) {
         return nextCount
     }
 
-    @Synchronized
-    fun count(guildId: Long, userId: Long): Int = counts[guildId to userId] ?: 0
-
     private fun load(): MutableMap<Pair<Long, Long>, Int> {
         if (!Files.exists(path)) return mutableMapOf()
         return Files.readAllLines(path)

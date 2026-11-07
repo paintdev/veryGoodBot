@@ -11,7 +11,7 @@ object privateFun {
             Byte.MIN_VALUE.toInt() -> "I farted"
             -127 -> "poop"
             -126 -> "This is the cool stuff generator 69420!\nIt will make lots of cool shit"
-            -125 -> "Nintedo Switch detected �不�不�不�不�不�不�不�不�不"
+            -125 -> "Nintendo Switch detected 🤣🤣🤣🤣🤣🤣🤣🤣🤣🤣"
             else -> if (secran.nextBoolean()) "Yes" else "NOOOOOOOOOOOOOOOOOOOOOOOOOOO"
         }
     }
