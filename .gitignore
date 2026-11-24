@@ -1,6 +1,7 @@
 .gradle
 .env
 warnings.txt
+webhook.txt
 userIDs.txt
 build/
 !gradle/wrapper/gradle-wrapper.jar

@@ -8,10 +8,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 
 public final class KizzyUtil {
     private static String webhookUrl = null;
     private final static HttpClient httpMan = HttpClient.newHttpClient();
+    private final static String HPlaptops = "Hinge Problems"; // This was very necessary
 
     private static final String const_noUrl = "Can't log to webhook: no URL";
 
@@ -24,9 +26,9 @@ public final class KizzyUtil {
                IO.println("(Warning) Webhook URL file doesn't exist");
                return;
            } else {
-               webhookUrl = Files.readString(file);
-               if (!webhookUrl.startsWith("https://discord.com/api/webhooks/")) {
-                    System.err.println("Malformed webhook URL");
+               webhookUrl = Files.readString(file).trim();
+               if (!webhookUrl.startsWith("https://discord.com/api/webhooks/") && !webhookUrl.startsWith("https://ptb.discord.com/api/webhooks/") && !webhookUrl.startsWith("https://canary.discord.com/api/webhooks/")) {
+                    System.err.println("Malformed webhook URL and HP laptops have " + HPlaptops); // This was also very necessary
                     webhookUrl = null;
                }
            }
@@ -64,12 +66,7 @@ public final class KizzyUtil {
     }
 
     private static HttpRequest buildRequest(final String message) {
-        final String escapedMessage = message
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+        final String escapedMessage = escapeJson(message);
         final String json = "{\"content\": \"" + escapedMessage + "\"}";
         return HttpRequest.newBuilder()
                 .uri(URI.create(webhookUrl))
@@ -77,10 +74,37 @@ public final class KizzyUtil {
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
     }
+
+    private static String escapeJson(final String input) {
+        final StringBuilder sb = new StringBuilder(input.length() + 16);
+        for (int i = 0; i < input.length(); i++) {
+            final char c = input.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
     public static void webhookLogSync(final String message) {
-        if (webhookUrl == null && !hasSentMissingUrlMsg) {
-            System.err.println(const_noUrl);
-            hasSentMissingUrlMsg = true;
+        if (webhookUrl == null) {
+            if (!hasSentMissingUrlMsg) {
+                System.err.println(const_noUrl);
+                hasSentMissingUrlMsg = true;
+            }
+            return;
         }
         try {
             final HttpRequest request = buildRequest(message);
@@ -93,20 +117,31 @@ public final class KizzyUtil {
         }
     }
     public static void logAsync(final String message) {
-        if (webhookUrl == null && !hasSentMissingUrlMsg) {
-            System.err.println(const_noUrl);
-            hasSentMissingUrlMsg = true;
+        logAsyncWithFuture(message);
+    }
+
+    public static CompletableFuture<Void> logAsyncWithFuture(final String message) {
+        if (webhookUrl == null) {
+            if (!hasSentMissingUrlMsg) {
+                System.err.println(const_noUrl);
+                hasSentMissingUrlMsg = true;
+            }
+            return CompletableFuture.completedFuture(null);
         }
         try {
             final HttpRequest request = buildRequest(message);
-            httpMan.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                    .whenComplete((res, err) -> {
-                        if (res != null && res.statusCode() >= 400) {
+            return httpMan.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                    .handle((res, err) -> {
+                        if (err != null) {
+                            System.err.println("Async webhook failed: " + err.getMessage());
+                        } else if (res != null && res.statusCode() >= 400) {
                             System.err.println("Async webhook failed with status " + res.statusCode() + ": " + res.body());
                         }
+                        return null;
                     });
         } catch (final Throwable t) {
-            handleThrowable(t);
+            System.err.println("Async webhook failed: " + t.getMessage());
+            return CompletableFuture.completedFuture(null);
         }
     }
     private static final class WebhookThrowable extends RuntimeException {

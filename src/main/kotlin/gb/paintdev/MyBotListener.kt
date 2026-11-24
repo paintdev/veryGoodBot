@@ -24,66 +24,80 @@ internal class MyBotListener(
     private val userIdConfiguration: UserIdConfiguration,
     private val warningStore: WarningStore = WarningStore()
 ) : ListenerAdapter() {
-    override fun onSlashCommandInteraction(event: SlashCommandInteractionEvent) {
-        if (rejectIfBanned(event.user.idLong) { message ->
-                event.reply(message).setEphemeral(true).queue()
-            }) {
-            return
-        }
-
-        val randomass = ThreadLocalRandom.current().nextInt(0, 10001)
-
-        when (event.name) {
-            "ping" -> showPingModal(event)
-            "test" -> event.reply("recieved").queue()
-            "cat" -> event.reply("https://files.esmbot.net/cta/files/$randomass.jpg").queue()
-            "kizzy" -> toiletManufacturingIndustries(event)
-            "info" -> replyWithBotInfo(event)
-            "shutdown" -> shutdownBot(event)
-            "garbagecollection" -> requestGarbageCollection(event)
-            "banfrombot" -> banUserFromBot(event)
-            "unbanfrombot" -> unbanUserFromBot(event)
-            "ban", "warn", "mute", "kick", "unban", "unwarn", "unmute" -> moderateServer(event)
-            "setstatus" -> setBotStatus(event)
-        }
-    }
-
-    override fun onModalInteraction(event: ModalInteractionEvent) {
-        if (rejectIfBanned(event.user.idLong) { message ->
-                event.reply(message).setEphemeral(true).queue()
-            }) {
-            return
-        }
-
-        if (event.modalId != PING_MODAL_ID) {
-            return
-        }
-
-        if (!event.user.idLong.hasFullAccess()) {
-            event.reply("You can't access this command.").setEphemeral(true).queue()
-            return
-        }
-
-        val address = event.getValue("address")?.asString?.trim().orEmpty()
-        if (address.isBlank() || address.length > MAX_HOST_LENGTH || address.any(Char::isWhitespace)) {
-            event.reply("Enter a valid address (up to $MAX_HOST_LENGTH characters).")
-                .setEphemeral(true)
-                .queue()
-            return
-        }
-
-        event.deferReply().queue()
-        CompletableFuture.runAsync {
-            try {
-                val reachable = InetAddress.getByName(address).isReachable(PING_TIMEOUT_MILLIS)
-                val result = if (reachable) "reachable" else "not reachable"
-                event.hook.sendMessage("`$address` is $result.").queue()
-            } catch (exception: Exception) {
-                val reason = exception.message ?: exception.javaClass.simpleName
-                event.hook.sendMessage("Unable to check `$address`: $reason").queue()
+    private inline fun runLogged(context: String, action: () -> Unit) {
+        try {
+            action()
+        } catch (throwable: Throwable) {
+            LogToWebhookOrSomethingIdfk.logException(context, throwable)
+            if (throwable is Error) {
+                throw throwable
             }
         }
     }
+
+    override fun onSlashCommandInteraction(event: SlashCommandInteractionEvent) =
+        runLogged("Uncaught exception while handling slash command /${event.name}") {
+            if (rejectIfBanned(event.user.idLong) { message ->
+                    event.reply(message).setEphemeral(true).queue()
+                }) {
+                return@runLogged
+            }
+
+            val randomass = ThreadLocalRandom.current().nextInt(0, 10001)
+
+            when (event.name) {
+                "ping" -> showPingModal(event)
+                "test" -> event.reply("recieved").queue()
+                "cat" -> event.reply("https://files.esmbot.net/cta/files/$randomass.jpg").queue()
+                "kizzy" -> toiletManufacturingIndustries(event)
+                "info" -> replyWithBotInfo(event)
+                "shutdown" -> shutdownBot(event)
+                "garbagecollection" -> requestGarbageCollection(event)
+                "banfrombot" -> banUserFromBot(event)
+                "unbanfrombot" -> unbanUserFromBot(event)
+                "ban", "warn", "mute", "kick", "unban", "unwarn", "unmute" -> moderateServer(event)
+                "setstatus" -> setBotStatus(event)
+            }
+        }
+
+    override fun onModalInteraction(event: ModalInteractionEvent) =
+        runLogged("Uncaught exception while handling modal ${event.modalId}") {
+            if (rejectIfBanned(event.user.idLong) { message ->
+                    event.reply(message).setEphemeral(true).queue()
+                }) {
+                return@runLogged
+            }
+
+            if (event.modalId != PING_MODAL_ID) {
+                return@runLogged
+            }
+
+            if (!event.user.idLong.hasFullAccess()) {
+                event.reply("You can't access this command.").setEphemeral(true).queue()
+                return@runLogged
+            }
+
+            val address = event.getValue("address")?.asString?.trim().orEmpty()
+            if (address.isBlank() || address.length > MAX_HOST_LENGTH || address.any(Char::isWhitespace)) {
+                event.reply("Enter a valid address (up to $MAX_HOST_LENGTH characters).")
+                    .setEphemeral(true)
+                    .queue()
+                return@runLogged
+            }
+
+            event.deferReply().queue()
+            CompletableFuture.runAsync {
+                try {
+                    val reachable = InetAddress.getByName(address).isReachable(PING_TIMEOUT_MILLIS)
+                    val result = if (reachable) "reachable" else "not reachable"
+                    event.hook.sendMessage("`$address` is $result.").queue()
+                } catch (exception: Exception) {
+                    LogToWebhookOrSomethingIdfk.logException("Failed to ping $address", exception)
+                    val reason = exception.message ?: exception.javaClass.simpleName
+                    event.hook.sendMessage("Unable to check `$address`: $reason").queue()
+                }
+            }
+        }
 
     private fun showPingModal(event: SlashCommandInteractionEvent) {
         if (!event.user.idLong.hasFullAccess()) {
@@ -122,9 +136,22 @@ internal class MyBotListener(
                     "[${usernames.getValue(id)}](<https://discord.com/users/$id>)"
                 }
                 ?: "Not configured"
-
-            event.hook.editOriginal(
-                """
+            if (testVersion) {
+                event.hook.editOriginal(
+                    """
+            **Bot information** <:coolasskotlin:1567234973180756201> 
+            Version: $appVersion-test
+            Uptime: ${UptimeTracker.formattedUptime()}
+            Host OS time: ${KizzysNotSoGreatDateTimeThing.currentDateTime(on = true)}
+            Java version: $versionString
+            Made by: [$ownerUsername](<https://discord.com/users/$ownerId>)
+            Hosted by: $hosts
+            -# <:Kotlinicon:1567616300698701914> Written in Kotlin
+            """.trimIndent()
+                ).queue()
+            } else {
+                event.hook.editOriginal(
+                    """
             **Bot information** <:coolasskotlin:1567234973180756201> 
             Version: $appVersion
             Uptime: ${UptimeTracker.formattedUptime()}
@@ -134,7 +161,8 @@ internal class MyBotListener(
             Hosted by: $hosts
             -# <:Kotlinicon:1567616300698701914> Written in Kotlin
             """.trimIndent()
-            ).queue()
+                ).queue()
+            }
         }
 
         val remaining = java.util.concurrent.atomic.AtomicInteger(userIds.size)
@@ -153,18 +181,43 @@ internal class MyBotListener(
     }
 
     private fun shutdownBot(event: SlashCommandInteractionEvent) {
+        val usernames = java.util.concurrent.ConcurrentHashMap<Long, String>()
         if (!event.user.idLong.hasFullAccess()) {
             event.reply("You can't access this command.").setEphemeral(true).queue()
             return
         }
 
-        event.reply("Stopping the bot.").queue { event.jda.shutdown() }
+        val seconds = event.getOption("secs")?.asLong
+        if (seconds != null) {
+            val shutdownAt = Instant.now().plusSeconds(seconds)
+            event.reply("Bot will shutdown <t:${shutdownAt.epochSecond}:R>").queue {
+                //   println("ℹ️ " + event.user.idLong + " (" + usernames.getValue(event.user.idLong) + ") requested bot shutdown")
+                val remainingMs = Duration.between(Instant.now(), shutdownAt).toMillis().coerceAtLeast(0L)
+                if (remainingMs > 0L) {
+                    Thread.sleep(remainingMs)
+                }
+                event.jda.shutdown()
+            }
+        } else
+        {
+            val shutdownAt = Instant.now().plusSeconds(10)
+            event.reply("Bot will shutdown <t:${shutdownAt.epochSecond}:R>").queue {
+                //   println("ℹ️ " + event.user.idLong + " (" + usernames.getValue(event.user.idLong) + ") requested bot shutdown")
+                val remainingMs = Duration.between(Instant.now(), shutdownAt).toMillis().coerceAtLeast(0L)
+                if (remainingMs > 0L) {
+                    Thread.sleep(remainingMs)
+                }
+                event.jda.shutdown()
+            }
+        }
     }
 
-    private fun toiletManufacturingIndustries(event: SlashCommandInteractionEvent) {
-        event.reply("The JVM will manage it, for you, or will it, will it manage it for me? Will it? Will it? Tell me, will it manage it for me? Will it manage it for you? Will it manage it for us? Only time will tell.\nNo one will believe that you saw this message lmao").setEphemeral(true).queue()
-        // And yes, this needs its own function. I decided.
-    }
+    /*
+      If I may introduce a bug, the JVM will manage it for me
+	  ensuring both security and portability
+	  Then I'll write my code once, and run it everywhere!
+	  With Static and Strong Typing, will let my programs be type safe!
+     */
 
     private fun requestGarbageCollection(event: SlashCommandInteractionEvent) {
         if (!event.user.idLong.hasFullAccess()) {
@@ -176,6 +229,12 @@ internal class MyBotListener(
         System.gc()
         event.reply("Garbage collection requested.").setEphemeral(true).queue()
     }
+
+    private fun toiletManufacturingIndustries(event: SlashCommandInteractionEvent) {
+        event.reply("The JVM will manage it, for you, or will it, will it manage it for me? Will it? Will it? Tell me, will it manage it for me? Will it manage it for you? Will it manage it for us? Only time will tell.\nNo one will believe that you saw this message lmao").setEphemeral(true).queue()
+        // And yes, this needs its own function. I decided.
+    }
+
     // The JVM will manage it for meeeeeeeeeeeeee
 
     @Suppress("UNUSED_PARAMETER")
@@ -430,6 +489,7 @@ internal class MyBotListener(
     }
 
     private fun failModeration(event: SlashCommandInteractionEvent, exception: Throwable) {
+        LogToWebhookOrSomethingIdfk.logException("Moderation command /${event.name} failed", exception)
         val hierarchyFailure = generateSequence(exception) { it.cause }
             .filterIsInstance<HierarchyException>()
             .firstOrNull()

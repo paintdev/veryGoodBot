@@ -19,7 +19,8 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.3.0-lunar-kiss"
+const val appVersion = "b1.3.1-rabbit-escape"
+const val testVersion = false
 val versionString: String = System.getProperty("java.version")
 
 internal enum class UserFlag {
@@ -28,7 +29,6 @@ internal enum class UserFlag {
     HOST,
     ADMIN,
     BANNED,
-
     CO_OWNER
 }
 
@@ -315,7 +315,7 @@ internal fun parseBanDate(value: String, isEndDate: Boolean): Instant {
 private val WHITESPACE = Regex("\\s+")
 private val BAN_WINDOW_FLAG = Regex("--banned-from-(.+)-to-(.+)")
 private val UNIX_TIMESTAMP = Regex("\\d{1,19}")
-private val DATE_VALUE = Regex("(\\d{2})-(\\d{2})-(\\d{4})") // Oh dear god Reg(S)Ex
+private val DATE_VALUE = Regex("(\\d{2})-(\\d{2})-(\\d{4})") // Oh, dear god Reg(S)Ex
 
 private fun loadDotEnv(): Map<String, String> {
     val envFile = Path.of(".env")
@@ -346,9 +346,10 @@ private fun requiredSetting(name: String, dotEnv: Map<String, String>): String =
         ?: error("$name not found in the environment or .env file")
 
 fun main() {
+    KizzyUtil.loadWebhookUrl()
+    LogToWebhookOrSomethingIdfk.setupRedirection()
     JDALogger.setFallbackLoggerEnabled(false)
     val nintendo = "switch"
-    KizzyUtil.loadWebhookUrl()
     val dotEnv = loadDotEnv()
     val token = requiredSetting("DISCORD_TOKEN", dotEnv)
     val clientId = requiredSetting("CLIENT_ID", dotEnv)
@@ -357,7 +358,12 @@ fun main() {
     Runtime.getRuntime().addShutdownHook(Thread({ userIdWatcher.close() }, "user-ids-watcher-shutdown"))
     val inviteLink =
         "https://discord.com/api/oauth2/authorize?client_id=$clientId&permissions=8&scope=bot%20applications.commands"
-
+    if (testVersion) {
+        println("very good bot version $appVersion-test")
+    } else {
+        println("very good bot version $appVersion")
+    }
+    println("------------------------------------------")
     println("Bot is starting up...")
     println("Invite link: $inviteLink")
     println("------------------------------------------")
@@ -372,7 +378,7 @@ fun main() {
         .queue()
 
     jda.awaitReady()
-    println("Bot is ready. ${UptimeTracker.formattedUptime()}")
+    println("Bot is ready. ${UptimeTracker.formattedUptime()}") // DO NOT UNDER ANY CIRCUMSTANCES DELETE THE ${UptimeTracker.formattedUptime()} THING THAT IS IN THE PRINTLN, IT BREAKS THE UPTIME!!! (That one "temporary" fix which is permanent)
 
     if (nintendo == "switch") {
         println("Nintendo switch detected 🤣🤣🤣🤣🤣🤣🤣")
@@ -388,7 +394,8 @@ internal fun buildSlashCommands() = listOf(
     Commands.slash("cat", "random kitty cat pic :3"),
     Commands.slash("test", "Tests the bot"),
     Commands.slash("kizzy", "Send a greeting"),
-    Commands.slash("shutdown", "Stops the bot"),
+    Commands.slash("shutdown", "Stops the bot")
+        .addOption(OptionType.INTEGER, "secs", "Seconds to shut down from now (default 10)", false),
     Commands.slash("info", "Shows bot status and version"),
     Commands.slash("garbagecollection", "Requests JVM garbage collection"),
     Commands.slash("banfrombot", "Restricts a user from using the bot")

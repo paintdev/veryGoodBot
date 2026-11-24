@@ -12,7 +12,7 @@ tasks.jar {
 }
 
 group = "gb.paintdev"
-version = "b1.2.4-cat-mars"
+version = "b1.3.1-rabbit-escape"
 
 repositories {
     mavenCentral()
