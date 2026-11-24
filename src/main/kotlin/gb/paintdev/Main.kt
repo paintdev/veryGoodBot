@@ -19,7 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.4.0-solar-eclipse-ea"
+const val appVersion = "b1.4.0-solar-eclipse-u1-ea"
 const val testVersion = false
 val versionString: String = System.getProperty("java.version")
 
@@ -385,6 +385,10 @@ fun main() {
         .enableIntents(GatewayIntent.GUILD_MESSAGES, GatewayIntent.MESSAGE_CONTENT)
         .addEventListeners(MyBotListener(userIdConfiguration))
         .build()
+
+    KizzyUtil.setBotShutdownHandler {
+        jda.shutdownNow()
+    }
 
     jda.updateCommands()
         .addCommands(buildSlashCommands())

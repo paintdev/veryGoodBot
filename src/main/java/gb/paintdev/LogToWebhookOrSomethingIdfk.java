@@ -77,7 +77,7 @@ public class LogToWebhookOrSomethingIdfk {
         if (SHUTDOWN_HOOK_REGISTERED.compareAndSet(false, true)) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 CustomOutputStream current = activeDestination;
-                if (current != null) {
+                if (current != null && !KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
                     current.flushPendingSync(MAX_SHUTDOWN_BATCHES);
                 }
             }, "webhook-log-shutdown"));
@@ -374,7 +374,13 @@ public class LogToWebhookOrSomethingIdfk {
         }
 
         private boolean sendNextBatch(boolean waitForCompletion) {
+            if (KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
+                return false;
+            }
             synchronized (sendLock) {
+                if (KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
+                    return false;
+                }
                 String first = pendingMessages.pollFirst();
                 if (first == null) {
                     return false;

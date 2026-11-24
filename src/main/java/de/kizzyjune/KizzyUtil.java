@@ -25,18 +25,22 @@ import javax.net.ssl.SSLException;
 
 public final class KizzyUtil {
     private static final int DISCORD_MAX_LENGTH = 2000;
+    private static final int HTTP_TOO_MANY_REQUESTS = 429;
     private static final String CRITICAL_WEBHOOK_FAILURE_MESSAGE =
             "Both very good bot and its warning webhook failed to send messages to their webhooks. This is a major problem. Please check the console logs.";
     private static volatile String webhookUrl = null;
     private static volatile String secondaryWebhookUrl = null;
     private static volatile String tertiaryWebhookUrl = null;
     private static volatile Supplier<List<Long>> criticalAlertMentionIdsProvider = null;
+    private static volatile Runnable botShutdownHandler = null;
+    private static volatile Runnable tertiaryRateLimitShutdownHandler = KizzyUtil::defaultShutdownOnTertiaryRateLimit;
     private static final HttpClient httpMan = HttpClient.newHttpClient();
     private static final String HPlaptops = "Hinge Problems"; // This was very necessary
 
     private static final String const_noUrl = "Can't log to webhook: no URL";
 
     private static final AtomicBoolean hasSentMissingUrlMsg = new AtomicBoolean(false);
+    private static final AtomicBoolean tertiaryRateLimitShutdownTriggered = new AtomicBoolean(false);
 
     public static void loadWebhookUrl() {
         loadWebhookUrl(Path.of("webhook.txt"));
@@ -47,6 +51,7 @@ public final class KizzyUtil {
         secondaryWebhookUrl = null;
         tertiaryWebhookUrl = null;
         hasSentMissingUrlMsg.set(false);
+        tertiaryRateLimitShutdownTriggered.set(false);
         try {
             if (!Files.exists(file)) {
                 IO.println("(Warning) Webhook URL file doesn't exist");
@@ -95,6 +100,21 @@ public final class KizzyUtil {
         criticalAlertMentionIdsProvider = provider;
     }
 
+    public static void setBotShutdownHandler(final Runnable handler) {
+        botShutdownHandler = handler;
+        if (handler != null && tertiaryRateLimitShutdownTriggered.get()) {
+            try {
+                handler.run();
+            } catch (final Throwable t) {
+                System.err.println("Tertiary webhook failed: error while shutting down bot: " + describeThrowable(t));
+            }
+        }
+    }
+
+    public static boolean isTertiaryRateLimitShutdownTriggered() {
+        return tertiaryRateLimitShutdownTriggered.get();
+    }
+
     static boolean isValidWebhookUrl(final String url) {
         if (url == null) {
             return false;
@@ -134,6 +154,12 @@ public final class KizzyUtil {
         secondaryWebhookUrl = secondary;
         tertiaryWebhookUrl = tertiary;
         hasSentMissingUrlMsg.set(false);
+        tertiaryRateLimitShutdownTriggered.set(false);
+    }
+
+    static void setTertiaryRateLimitShutdownHandlerForTesting(final Runnable handler) {
+        tertiaryRateLimitShutdownHandler = handler == null ? KizzyUtil::defaultShutdownOnTertiaryRateLimit : handler;
+        tertiaryRateLimitShutdownTriggered.set(false);
     }
 
     public static void handleThrowable(final Throwable t) {
@@ -312,7 +338,37 @@ public final class KizzyUtil {
         return sb.toString();
     }
 
+    private static void defaultShutdownOnTertiaryRateLimit() {
+        final Thread shutdownThread = new Thread(() -> {
+            final Runnable handler = botShutdownHandler;
+            if (handler != null) {
+                try {
+                    handler.run();
+                } catch (final Throwable t) {
+                    System.err.println("Tertiary webhook failed: error while shutting down bot: " + describeThrowable(t));
+                }
+            }
+            System.exit(1);
+        }, "tertiary-rate-limit-shutdown");
+        shutdownThread.setDaemon(false);
+        shutdownThread.start();
+    }
+
+    private static void handleTertiaryRateLimit() {
+        if (!tertiaryRateLimitShutdownTriggered.compareAndSet(false, true)) {
+            return;
+        }
+        System.err.println("Tertiary webhook failed: rate limited (429). Shutting down the bot.");
+        final Runnable handler = tertiaryRateLimitShutdownHandler;
+        if (handler != null) {
+            handler.run();
+        }
+    }
+
     private static void sendToTertiaryWebhookSync() {
+        if (tertiaryRateLimitShutdownTriggered.get()) {
+            return;
+        }
         final String criticalUrl = tertiaryWebhookUrl;
         if (criticalUrl == null) {
             return;
@@ -322,6 +378,9 @@ public final class KizzyUtil {
             final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
                 System.err.println("Tertiary webhook failed with status " + response.statusCode() + ": " + response.body());
+                if (response.statusCode() == HTTP_TOO_MANY_REQUESTS) {
+                    handleTertiaryRateLimit();
+                }
             }
         } catch (final Throwable t) {
             System.err.println("Tertiary webhook failed: " + describeThrowable(t));
@@ -329,6 +388,9 @@ public final class KizzyUtil {
     }
 
     private static CompletableFuture<Void> sendToTertiaryWebhookAsync() {
+        if (tertiaryRateLimitShutdownTriggered.get()) {
+            return CompletableFuture.completedFuture(null);
+        }
         final String criticalUrl = tertiaryWebhookUrl;
         if (criticalUrl == null) {
             return CompletableFuture.completedFuture(null);
@@ -341,6 +403,9 @@ public final class KizzyUtil {
                             System.err.println("Tertiary webhook failed: " + describeThrowable(err));
                         } else if (res != null && res.statusCode() >= 400) {
                             System.err.println("Tertiary webhook failed with status " + res.statusCode() + ": " + res.body());
+                            if (res.statusCode() == HTTP_TOO_MANY_REQUESTS) {
+                                handleTertiaryRateLimit();
+                            }
                         }
                         return null;
                     });
