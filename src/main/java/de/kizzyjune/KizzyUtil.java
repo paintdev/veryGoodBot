@@ -2,74 +2,174 @@ package de.kizzyjune;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+import javax.net.ssl.SSLException;
 
 public final class KizzyUtil {
-    private static String webhookUrl = null;
-    private final static HttpClient httpMan = HttpClient.newHttpClient();
-    private final static String HPlaptops = "Hinge Problems"; // This was very necessary
+    private static final int DISCORD_MAX_LENGTH = 2000;
+    private static final String CRITICAL_WEBHOOK_FAILURE_MESSAGE =
+            "Both very good bot and its warning webhook failed to send messages to their webhooks. This is a major problem. Please check the console logs.";
+    private static volatile String webhookUrl = null;
+    private static volatile String secondaryWebhookUrl = null;
+    private static volatile String tertiaryWebhookUrl = null;
+    private static volatile Supplier<List<Long>> criticalAlertMentionIdsProvider = null;
+    private static final HttpClient httpMan = HttpClient.newHttpClient();
+    private static final String HPlaptops = "Hinge Problems"; // This was very necessary
 
     private static final String const_noUrl = "Can't log to webhook: no URL";
 
-    private static boolean hasSentMissingUrlMsg = false;
+    private static final AtomicBoolean hasSentMissingUrlMsg = new AtomicBoolean(false);
 
     public static void loadWebhookUrl() {
-        final Path file = Path.of("webhook.txt");
+        loadWebhookUrl(Path.of("webhook.txt"));
+    }
+
+    public static void loadWebhookUrl(final Path file) {
+        webhookUrl = null;
+        secondaryWebhookUrl = null;
+        tertiaryWebhookUrl = null;
+        hasSentMissingUrlMsg.set(false);
         try {
-           if (!Files.exists(file)) {
-               IO.println("(Warning) Webhook URL file doesn't exist");
-               return;
-           } else {
-               webhookUrl = Files.readString(file).trim();
-               if (!webhookUrl.startsWith("https://discord.com/api/webhooks/") && !webhookUrl.startsWith("https://ptb.discord.com/api/webhooks/") && !webhookUrl.startsWith("https://canary.discord.com/api/webhooks/")) {
-                    System.err.println("Malformed webhook URL and HP laptops have " + HPlaptops); // This was also very necessary
-                    webhookUrl = null;
-               }
-           }
+            if (!Files.exists(file)) {
+                IO.println("(Warning) Webhook URL file doesn't exist");
+                return;
+            }
+            final List<String> urls = Files.readAllLines(file).stream()
+                    .map(String::trim)
+                    .filter(line -> !line.isEmpty() && !line.startsWith("#"))
+                    .toList();
+
+            if (urls.isEmpty()) {
+                System.err.println("Malformed webhook URL and HP laptops have " + HPlaptops); // This was also very necessary
+                return;
+            }
+
+            final String primaryCandidate = urls.get(0);
+            if (isValidWebhookUrl(primaryCandidate)) {
+                webhookUrl = primaryCandidate;
+            } else {
+                System.err.println("Malformed webhook URL and HP laptops have " + HPlaptops); // This was also very necessary
+            }
+
+            if (urls.size() >= 2) {
+                final String secondaryCandidate = urls.get(1);
+                if (isValidWebhookUrl(secondaryCandidate)) {
+                    secondaryWebhookUrl = secondaryCandidate;
+                } else {
+                    System.err.println("Malformed secondary webhook URL and HP laptops have " + HPlaptops);
+                }
+            }
+
+            if (urls.size() >= 3) {
+                final String tertiaryCandidate = urls.get(2);
+                if (isValidWebhookUrl(tertiaryCandidate)) {
+                    tertiaryWebhookUrl = tertiaryCandidate;
+                } else {
+                    System.err.println("Malformed tertiary webhook URL and HP laptops have " + HPlaptops);
+                }
+            }
         } catch (final Throwable t) {
             handleThrowable(new WebhookThrowable(t.getMessage()));
         }
     }
-    public static void handleThrowable(final Throwable t) {
-      final StringBuilder crashSb = new StringBuilder();
-      crashSb.append("Something went wrong\n");
-      String type;
-      final boolean isErr = t instanceof Error;
-      if (isErr || t instanceof Exception) {
-          type = isErr ? "error" : "exception";
-      } else {
-          type = "throwable";
-      }
-      crashSb.append("Type: " + type + "\n");
-      final StringWriter crashSw = new StringWriter();
-      final PrintWriter crashPw = new PrintWriter(crashSw);
-      t.printStackTrace(crashPw);
-      crashSb.append(crashSw);
-      if (webhookUrl != null) {
-        webhookLogSync(crashSb.toString());
-      } else {
-        if (!t.getClass().equals(WebhookThrowable.class)) {
-            System.err.println(const_noUrl);
-        } else {
-            System.err.println(crashSb);
-            System.exit(1);
-        }
-      }
-      System.err.println(crashSb);
-      System.exit(1);
+
+    public static void setCriticalAlertMentionIdsProvider(final Supplier<List<Long>> provider) {
+        criticalAlertMentionIdsProvider = provider;
     }
 
-    private static HttpRequest buildRequest(final String message) {
+    static boolean isValidWebhookUrl(final String url) {
+        if (url == null) {
+            return false;
+        }
+        final boolean validPrefix = url.startsWith("https://discord.com/api/webhooks/")
+                || url.startsWith("https://ptb.discord.com/api/webhooks/")
+                || url.startsWith("https://canary.discord.com/api/webhooks/");
+        if (!validPrefix) {
+            return false;
+        }
+        try {
+            URI.create(url);
+            return true;
+        } catch (final IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    static String getWebhookUrl() {
+        return webhookUrl;
+    }
+
+    static String getSecondaryWebhookUrl() {
+        return secondaryWebhookUrl;
+    }
+
+    static String getTertiaryWebhookUrl() {
+        return tertiaryWebhookUrl;
+    }
+
+    static void setWebhookUrlsForTesting(final String primary, final String secondary) {
+        setWebhookUrlsForTesting(primary, secondary, null);
+    }
+
+    static void setWebhookUrlsForTesting(final String primary, final String secondary, final String tertiary) {
+        webhookUrl = primary;
+        secondaryWebhookUrl = secondary;
+        tertiaryWebhookUrl = tertiary;
+        hasSentMissingUrlMsg.set(false);
+    }
+
+    public static void handleThrowable(final Throwable t) {
+        final StringBuilder crashSb = new StringBuilder();
+        crashSb.append("Something went wrong\n");
+        String type;
+        final boolean isErr = t instanceof Error;
+        if (isErr || t instanceof Exception) {
+            type = isErr ? "error" : "exception";
+        } else {
+            type = "throwable";
+        }
+        crashSb.append("Type: " + type + "\n");
+        final StringWriter crashSw = new StringWriter();
+        final PrintWriter crashPw = new PrintWriter(crashSw);
+        t.printStackTrace(crashPw);
+        crashSb.append(crashSw);
+        if (webhookUrl != null) {
+            webhookLogSync(crashSb.toString());
+        } else {
+            if (!t.getClass().equals(WebhookThrowable.class)) {
+                System.err.println(const_noUrl);
+            } else {
+                System.err.println(crashSb);
+                System.exit(1);
+            }
+        }
+        System.err.println(crashSb);
+        System.exit(1);
+    }
+
+    private static HttpRequest buildRequest(final String targetUrl, final String message) {
         final String escapedMessage = escapeJson(message);
         final String json = "{\"content\": \"" + escapedMessage + "\"}";
         return HttpRequest.newBuilder()
-                .uri(URI.create(webhookUrl))
+                .uri(URI.create(targetUrl))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
@@ -98,52 +198,273 @@ public final class KizzyUtil {
         }
         return sb.toString();
     }
+
+    static String formatWebhookStatusError(final int statusCode, final String consoleMessage) {
+        return switch (statusCode) {
+            case 400 -> "very good bot failed to send a message to the webhook. The request was rejected by Discord (400 Bad Request).";
+            case 401 -> "very good bot failed to send a message to the webhook. The webhook token is invalid or unauthorized (401 Unauthorized).";
+            case 403 -> "very good bot failed to send a message to the webhook. Access to the webhook is forbidden (403 Forbidden).";
+            case 404 -> "very good bot failed to send a message to the webhook. The webhook was not found (404 Not Found).";
+            case 408 -> "very good bot failed to send a message to the webhook. The request to Discord timed out (408 Request Timeout).";
+            case 413 -> "very good bot failed to send a message to the webhook. The message payload was too large (413 Payload Too Large).";
+            case 429 -> "very good bot failed to send a message to the webhook. The webhook is rate limited.";
+            case 500 -> "very good bot failed to send a message to the webhook. Discord encountered an internal server error (500 Internal Server Error).";
+            case 502 -> "very good bot failed to send a message to the webhook. Discord returned a bad gateway error (502 Bad Gateway).";
+            case 503 -> "very good bot failed to send a message to the webhook. Discord is temporarily unavailable (503 Service Unavailable).";
+            case 504 -> "very good bot failed to send a message to the webhook. Discord's gateway timed out (504 Gateway Timeout).";
+            default -> consoleMessage;
+        };
+    }
+
+    static String formatWebhookExceptionError(final Throwable error, final String consoleMessage) {
+        if (hasCauseOfType(error, HttpTimeoutException.class, SocketTimeoutException.class, TimeoutException.class)) {
+            return "very good bot failed to send a message to the webhook. The connection to Discord timed out.";
+        }
+        if (hasCauseOfType(error, UnknownHostException.class, UnresolvedAddressException.class)) {
+            return "very good bot failed to send a message to the webhook. Could not resolve Discord's host (DNS or network error).";
+        }
+        if (hasCauseOfType(error, SSLException.class)) {
+            return "very good bot failed to send a message to the webhook. An SSL/TLS error occurred while connecting to Discord.";
+        }
+        if (hasCauseOfType(error, ConnectException.class, NoRouteToHostException.class)) {
+            return "very good bot failed to send a message to the webhook. Could not connect to Discord.";
+        }
+        return consoleMessage;
+    }
+
+    @SafeVarargs
+    private static boolean hasCauseOfType(final Throwable error, final Class<? extends Throwable>... types) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null && depth < 16) {
+            for (final Class<? extends Throwable> type : types) {
+                if (type.isInstance(current)) {
+                    return true;
+                }
+            }
+            final Throwable next = current.getCause();
+            if (next == current) {
+                break;
+            }
+            current = next;
+            depth++;
+        }
+        return false;
+    }
+
+    private static Throwable unwrapThrowable(final Throwable error) {
+        Throwable current = error;
+        int depth = 0;
+        while (current != null
+                && (current instanceof CompletionException || current instanceof ExecutionException)
+                && current.getCause() != null
+                && current.getCause() != current
+                && depth < 16) {
+            current = current.getCause();
+            depth++;
+        }
+        return current;
+    }
+
+    private static String describeThrowable(final Throwable error) {
+        if (error == null) {
+            return "Unknown error";
+        }
+        final Throwable cause = unwrapThrowable(error);
+        final String message = cause.getMessage();
+        if (message != null && !message.isBlank()) {
+            return message;
+        }
+        return cause.getClass().getSimpleName();
+    }
+
+    static String truncateForDiscord(final String message) {
+        if (message == null || message.length() <= DISCORD_MAX_LENGTH) {
+            return message == null ? "" : message;
+        }
+        int end = DISCORD_MAX_LENGTH - 3;
+        if (Character.isHighSurrogate(message.charAt(end - 1))) {
+            end--;
+        }
+        return message.substring(0, end) + "...";
+    }
+
+    static String buildTertiaryWebhookMessage() {
+        final Supplier<List<Long>> provider = criticalAlertMentionIdsProvider;
+        if (provider == null) {
+            return CRITICAL_WEBHOOK_FAILURE_MESSAGE;
+        }
+        final List<Long> mentionIds;
+        try {
+            mentionIds = provider.get();
+        } catch (final Throwable t) {
+            return CRITICAL_WEBHOOK_FAILURE_MESSAGE;
+        }
+        if (mentionIds == null || mentionIds.isEmpty()) {
+            return CRITICAL_WEBHOOK_FAILURE_MESSAGE;
+        }
+        final StringBuilder sb = new StringBuilder(CRITICAL_WEBHOOK_FAILURE_MESSAGE);
+        for (final Long userId : mentionIds) {
+            if (userId != null && userId > 0) {
+                sb.append(" <@").append(userId).append('>');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void sendToTertiaryWebhookSync() {
+        final String criticalUrl = tertiaryWebhookUrl;
+        if (criticalUrl == null) {
+            return;
+        }
+        try {
+            final HttpRequest request = buildRequest(criticalUrl, truncateForDiscord(buildTertiaryWebhookMessage()));
+            final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 400) {
+                System.err.println("Tertiary webhook failed with status " + response.statusCode() + ": " + response.body());
+            }
+        } catch (final Throwable t) {
+            System.err.println("Tertiary webhook failed: " + describeThrowable(t));
+        }
+    }
+
+    private static CompletableFuture<Void> sendToTertiaryWebhookAsync() {
+        final String criticalUrl = tertiaryWebhookUrl;
+        if (criticalUrl == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        try {
+            final HttpRequest request = buildRequest(criticalUrl, truncateForDiscord(buildTertiaryWebhookMessage()));
+            return httpMan.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                    .handle((res, err) -> {
+                        if (err != null) {
+                            System.err.println("Tertiary webhook failed: " + describeThrowable(err));
+                        } else if (res != null && res.statusCode() >= 400) {
+                            System.err.println("Tertiary webhook failed with status " + res.statusCode() + ": " + res.body());
+                        }
+                        return null;
+                    });
+        } catch (final Throwable t) {
+            System.err.println("Tertiary webhook failed: " + describeThrowable(t));
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static void sendToSecondaryWebhookSync(final String message) {
+        if (message == null || message.isBlank()) {
+            return;
+        }
+        final String fallbackUrl = secondaryWebhookUrl;
+        if (fallbackUrl == null) {
+            sendToTertiaryWebhookSync();
+            return;
+        }
+        try {
+            final HttpRequest request = buildRequest(fallbackUrl, truncateForDiscord(message));
+            final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 400) {
+                System.err.println("Secondary webhook failed with status " + response.statusCode() + ": " + response.body());
+                sendToTertiaryWebhookSync();
+            }
+        } catch (final Throwable t) {
+            System.err.println("Secondary webhook failed: " + describeThrowable(t));
+            sendToTertiaryWebhookSync();
+        }
+    }
+
+    private static CompletableFuture<Void> sendToSecondaryWebhookAsync(final String message) {
+        if (message == null || message.isBlank()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        final String fallbackUrl = secondaryWebhookUrl;
+        if (fallbackUrl == null) {
+            return sendToTertiaryWebhookAsync();
+        }
+        try {
+            final HttpRequest request = buildRequest(fallbackUrl, truncateForDiscord(message));
+            return httpMan.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+                    .handle((res, err) -> {
+                        if (err != null) {
+                            System.err.println("Secondary webhook failed: " + describeThrowable(err));
+                            return sendToTertiaryWebhookAsync();
+                        } else if (res != null && res.statusCode() >= 400) {
+                            System.err.println("Secondary webhook failed with status " + res.statusCode() + ": " + res.body());
+                            return sendToTertiaryWebhookAsync();
+                        }
+                        return CompletableFuture.<Void>completedFuture(null);
+                    })
+                    .thenCompose(future -> future);
+        } catch (final Throwable t) {
+            System.err.println("Secondary webhook failed: " + describeThrowable(t));
+            return sendToTertiaryWebhookAsync();
+        }
+    }
+
+    public static CompletableFuture<Void> reportWebhookErrorAsync(final String consoleMessage, final Throwable error) {
+        final String fallbackMessage = formatWebhookExceptionError(error, consoleMessage);
+        return sendToSecondaryWebhookAsync(fallbackMessage);
+    }
+
     public static void webhookLogSync(final String message) {
-        if (webhookUrl == null) {
-            if (!hasSentMissingUrlMsg) {
+        final String targetUrl = webhookUrl;
+        if (targetUrl == null) {
+            if (hasSentMissingUrlMsg.compareAndSet(false, true)) {
                 System.err.println(const_noUrl);
-                hasSentMissingUrlMsg = true;
+                sendToSecondaryWebhookSync("very good bot failed to send a message to the webhook. The primary webhook URL is missing or invalid.");
             }
             return;
         }
         try {
-            final HttpRequest request = buildRequest(message);
+            final HttpRequest request = buildRequest(targetUrl, message);
             final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
-                System.err.println("Sync webhook failed with status " + response.statusCode() + ": " + response.body());
+                final String consoleError = "Sync webhook failed with status " + response.statusCode() + ": " + response.body();
+                System.err.println(consoleError);
+                sendToSecondaryWebhookSync(formatWebhookStatusError(response.statusCode(), consoleError));
             }
         } catch (final Throwable t) {
-            handleThrowable(t);
+            final String consoleError = "Sync webhook failed: " + describeThrowable(t);
+            System.err.println(consoleError);
+            sendToSecondaryWebhookSync(formatWebhookExceptionError(t, consoleError));
         }
     }
+
     public static void logAsync(final String message) {
         logAsyncWithFuture(message);
     }
 
     public static CompletableFuture<Void> logAsyncWithFuture(final String message) {
-        if (webhookUrl == null) {
-            if (!hasSentMissingUrlMsg) {
+        final String targetUrl = webhookUrl;
+        if (targetUrl == null) {
+            if (hasSentMissingUrlMsg.compareAndSet(false, true)) {
                 System.err.println(const_noUrl);
-                hasSentMissingUrlMsg = true;
+                return sendToSecondaryWebhookAsync("very good bot failed to send a message to the webhook. The primary webhook URL is missing or invalid.");
             }
             return CompletableFuture.completedFuture(null);
         }
         try {
-            final HttpRequest request = buildRequest(message);
+            final HttpRequest request = buildRequest(targetUrl, message);
             return httpMan.sendAsync(request, HttpResponse.BodyHandlers.ofString())
                     .handle((res, err) -> {
                         if (err != null) {
-                            System.err.println("Async webhook failed: " + err.getMessage());
+                            final String consoleError = "Async webhook failed: " + describeThrowable(err);
+                            System.err.println(consoleError);
+                            return sendToSecondaryWebhookAsync(formatWebhookExceptionError(err, consoleError));
                         } else if (res != null && res.statusCode() >= 400) {
-                            System.err.println("Async webhook failed with status " + res.statusCode() + ": " + res.body());
+                            final String consoleError = "Async webhook failed with status " + res.statusCode() + ": " + res.body();
+                            System.err.println(consoleError);
+                            return sendToSecondaryWebhookAsync(formatWebhookStatusError(res.statusCode(), consoleError));
                         }
-                        return null;
-                    });
+                        return CompletableFuture.<Void>completedFuture(null);
+                    })
+                    .thenCompose(future -> future);
         } catch (final Throwable t) {
-            System.err.println("Async webhook failed: " + t.getMessage());
-            return CompletableFuture.completedFuture(null);
+            final String consoleError = "Async webhook failed: " + describeThrowable(t);
+            System.err.println(consoleError);
+            return sendToSecondaryWebhookAsync(formatWebhookExceptionError(t, consoleError));
         }
     }
+
     private static final class WebhookThrowable extends RuntimeException {
         private WebhookThrowable(final String err) {
             super(err);

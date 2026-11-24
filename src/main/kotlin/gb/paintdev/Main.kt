@@ -19,7 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.3.1-rabbit-escape"
+const val appVersion = "b1.4.0-solar-eclipse-ea"
 const val testVersion = false
 val versionString: String = System.getProperty("java.version")
 
@@ -48,6 +48,18 @@ internal data class UserIdConfiguration(
 ) {
     val ownerId: Long
         get() = flagsByUserId.entries.single { UserFlag.OWNER in it.value }.key
+
+    val ownerAndCoOwnerIds: List<Long>
+        get() = synchronized(this) {
+            val owner = flagsByUserId.entries.singleOrNull { UserFlag.OWNER in it.value }?.key
+            val coOwners = flagsByUserId.entries
+                .filter { UserFlag.CO_OWNER in it.value && it.key != owner }
+                .map { it.key }
+            buildList {
+                if (owner != null) add(owner)
+                addAll(coOwners)
+            }
+        }
 
     val hostIds: Set<Long>
         get() = flagsByUserId.filterValues { UserFlag.HOST in it }.keys
@@ -354,6 +366,7 @@ fun main() {
     val token = requiredSetting("DISCORD_TOKEN", dotEnv)
     val clientId = requiredSetting("CLIENT_ID", dotEnv)
     val userIdConfiguration = loadUserIdConfiguration()
+    KizzyUtil.setCriticalAlertMentionIdsProvider { userIdConfiguration.ownerAndCoOwnerIds }
     val userIdWatcher = UserIdConfigurationWatcher(userIdConfiguration)
     Runtime.getRuntime().addShutdownHook(Thread({ userIdWatcher.close() }, "user-ids-watcher-shutdown"))
     val inviteLink =
@@ -403,6 +416,8 @@ internal fun buildSlashCommands() = listOf(
         .addOption(OptionType.STRING, "unban-date", "Optional Unix timestamp or DD-MM-YYYY when the ban ends", false),
     Commands.slash("unbanfrombot", "Unrestricts a user from using the bot")
         .addOption(OptionType.USER, "user", "User to unrestrict", true),
+    Commands.slash("println", "Prints a message to the console")
+        .addOption(OptionType.STRING, "msg", "Message to print", true),
     moderationCommand("ban", "Ban a server member")
         .addOption(OptionType.STRING, "reason", "Reason for the ban", false),
     moderationCommand("warn", "Issue a server warning")

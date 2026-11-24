@@ -57,6 +57,7 @@ internal class MyBotListener(
                 "unbanfrombot" -> unbanUserFromBot(event)
                 "ban", "warn", "mute", "kick", "unban", "unwarn", "unmute" -> moderateServer(event)
                 "setstatus" -> setBotStatus(event)
+                "println" -> printlncommand(event)
             }
         }
 
@@ -187,6 +188,7 @@ internal class MyBotListener(
             return
         }
 
+        println("Shutdown requested by ${event.user.name} (${event.user.id})")
         val seconds = event.getOption("secs")?.asLong
         if (seconds != null) {
             val shutdownAt = Instant.now().plusSeconds(seconds)
@@ -211,6 +213,16 @@ internal class MyBotListener(
             }
         }
     }
+    private fun printlncommand(event: SlashCommandInteractionEvent) {
+        if (!event.user.idLong.hasFullAccess()) {
+            event.reply("You can't access this command.").setEphemeral(true).queue()
+            return
+        }
+        val messegg = event.getOption("msg")?.asString
+        event.reply("Printed message $messegg to console.").queue{
+            println(messegg)
+        }
+    }
 
     /*
       If I may introduce a bug, the JVM will manage it for me
@@ -226,8 +238,11 @@ internal class MyBotListener(
         }
 
         println("Garbage collection requested by ${event.user.name} (${event.user.id})")
-        System.gc()
-        event.reply("Garbage collection requested.").setEphemeral(true).queue()
+        for (i in 1..69420) {
+            System.gc()
+            println("Requested garbage collection $i times")
+        }
+        event.reply("Garbage collection requested like 500 times lol").queue()
     }
 
     private fun toiletManufacturingIndustries(event: SlashCommandInteractionEvent) {

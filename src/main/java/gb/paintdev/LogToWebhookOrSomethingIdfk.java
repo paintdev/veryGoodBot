@@ -412,7 +412,13 @@ public class LogToWebhookOrSomethingIdfk {
                         KizzyUtil.logAsync(payload);
                     }
                 } catch (Throwable t) {
-                    ORIGINAL_ERR.println("Failed to dispatch webhook log batch: " + t.getMessage());
+                    String detail = t.getMessage();
+                    if (detail == null || detail.isBlank()) {
+                        detail = t.getClass().getSimpleName();
+                    }
+                    String consoleError = "Failed to dispatch webhook log batch: " + detail;
+                    ORIGINAL_ERR.println(consoleError);
+                    KizzyUtil.reportWebhookErrorAsync(consoleError, t);
                 } finally {
                     SENDING.set(false);
                 }
@@ -423,6 +429,9 @@ public class LogToWebhookOrSomethingIdfk {
         private static boolean isInternalWebhookError(String line) {
             return line.startsWith("Async webhook failed")
                     || line.startsWith("Sync webhook failed")
+                    || line.startsWith("Secondary webhook failed")
+                    || line.startsWith("Tertiary webhook failed")
+                    || line.startsWith("Failed to dispatch webhook log batch")
                     || line.equals("Can't log to webhook: no URL");
         }
 
