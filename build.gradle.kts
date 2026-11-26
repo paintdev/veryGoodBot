@@ -12,7 +12,7 @@ tasks.jar {
 }
 
 group = "gb.paintdev"
-version = "b1.4.0-solar-eclipse-u1"
+version = "b1.4.0-solar-eclipse"
 
 repositories {
     mavenCentral()

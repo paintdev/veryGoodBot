@@ -4,6 +4,8 @@ package gb.paintdev
 
 import de.kizzyjune.KizzyUtil
 import net.dv8tion.jda.api.JDABuilder
+import net.dv8tion.jda.api.interactions.IntegrationType
+import net.dv8tion.jda.api.interactions.InteractionContextType
 import net.dv8tion.jda.api.interactions.commands.OptionType
 import net.dv8tion.jda.api.interactions.commands.build.Commands
 import net.dv8tion.jda.api.interactions.commands.build.OptionData
@@ -19,7 +21,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.4.0-solar-eclipse-u1-ea"
+const val appVersion = "b1.4.0-solar-eclipse" // Next major release the repo becomes public and things happen
 const val testVersion = false
 val versionString: String = System.getProperty("java.version")
 
@@ -66,7 +68,7 @@ internal data class UserIdConfiguration(
 
     fun isBanned(userId: Long, at: Instant = Instant.now()): Boolean = synchronized(this) {
         UserFlag.BANNED in flagsByUserId[userId].orEmpty() ||
-            banWindowsByUserId[userId]?.isActive(at) == true
+                banWindowsByUserId[userId]?.isActive(at) == true
     }
 
     fun canAccessAllCommands(userId: Long): Boolean = synchronized(this) {
@@ -78,7 +80,7 @@ internal data class UserIdConfiguration(
     fun canManageBans(userId: Long): Boolean = synchronized(this) {
         !isBanned(userId) && flagsByUserId[userId].orEmpty().any {
             it == UserFlag.OWNER || it == UserFlag.CO_OWNER ||
-                it == UserFlag.ALL_ACCESS || it == UserFlag.ADMIN
+                    it == UserFlag.ALL_ACCESS || it == UserFlag.ADMIN
         }
     }
 
@@ -225,7 +227,7 @@ internal class UserIdConfigurationWatcher(
                 } catch (exception: Exception) {
                     System.err.println(
                         "Could not reload user ID configuration from $absoluteFile: " +
-                            (exception.message ?: exception.javaClass.simpleName)
+                                (exception.message ?: exception.javaClass.simpleName)
                     )
                 }
             }
@@ -398,7 +400,7 @@ fun main() {
     println("Bot is ready. ${UptimeTracker.formattedUptime()}") // DO NOT UNDER ANY CIRCUMSTANCES DELETE THE ${UptimeTracker.formattedUptime()} THING THAT IS IN THE PRINTLN, IT BREAKS THE UPTIME!!! (That one "temporary" fix which is permanent)
 
     if (nintendo == "switch") {
-        println("Nintendo switch detected 🤣🤣🤣🤣🤣🤣🤣")
+        println("Nintendo switch detected 🤣🤣🤣🤣🤣🤣")
     } else {
         println("No nintendo switch motherfucker")
         System.err.println("No nintendo switch detected. This is a problem. Please contact the bot owner.")
@@ -407,20 +409,20 @@ fun main() {
 }
 
 internal fun buildSlashCommands() = listOf(
-    Commands.slash("ping", "Checks whether an address is reachable"),
-    Commands.slash("cat", "random kitty cat pic :3"),
-    Commands.slash("test", "Tests the bot"),
-    Commands.slash("kizzy", "Send a greeting"),
-    Commands.slash("shutdown", "Stops the bot")
+   // useless shit userCommand("ping", "Checks whether an address is reachable"),
+    userCommand("cat", "random kitty cat pic :3"),
+    userCommand("test", "Tests the bot"),
+    userCommand("kizzy", "Send a greeting"),
+    userCommand("shutdown", "Stops the bot")
         .addOption(OptionType.INTEGER, "secs", "Seconds to shut down from now (default 10)", false),
-    Commands.slash("info", "Shows bot status and version"),
-    Commands.slash("garbagecollection", "Requests JVM garbage collection"),
-    Commands.slash("banfrombot", "Restricts a user from using the bot")
+    userCommand("info", "Shows bot status and version"),
+    userCommand("garbagecollection", "Requests JVM garbage collection"),
+    userCommand("banfrombot", "Restricts a user from using the bot")
         .addOption(OptionType.USER, "user", "User to restrict", true)
         .addOption(OptionType.STRING, "unban-date", "Optional Unix timestamp or DD-MM-YYYY when the ban ends", false),
-    Commands.slash("unbanfrombot", "Unrestricts a user from using the bot")
+    userCommand("unbanfrombot", "Unrestricts a user from using the bot")
         .addOption(OptionType.USER, "user", "User to unrestrict", true),
-    Commands.slash("println", "Prints a message to the console")
+    userCommand("println", "Prints a message to the console")
         .addOption(OptionType.STRING, "msg", "Message to print", true),
     moderationCommand("ban", "Ban a server member")
         .addOption(OptionType.STRING, "reason", "Reason for the ban", false),
@@ -434,7 +436,7 @@ internal fun buildSlashCommands() = listOf(
     moderationCommand("unban", "Unban a user from this server"),
     moderationCommand("unwarn", "Remove one warning from a user"),
     moderationCommand("unmute", "Remove a member's timeout"),
-    Commands.slash("setstatus", "Change the bot's presence and activity")
+    userCommand("setstatus", "Change the bot's presence and activity")
         .addOptions(
             OptionData(OptionType.STRING, "status", "Online status", false)
                 .addChoice("Online", "online")
@@ -453,6 +455,13 @@ internal fun buildSlashCommands() = listOf(
             OptionData(OptionType.STRING, "stream-url", "Twitch or YouTube URL (for streaming)", false)
         )
 )
+
+private fun userCommand(
+    name: String,
+    description: String
+) = Commands.slash(name, description)
+    .setIntegrationTypes(IntegrationType.ALL)
+    .setContexts(InteractionContextType.ALL)
 
 private fun moderationCommand(
     name: String,

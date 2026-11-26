@@ -46,7 +46,7 @@ internal class MyBotListener(
             val randomass = ThreadLocalRandom.current().nextInt(0, 10001)
 
             when (event.name) {
-                "ping" -> showPingModal(event)
+              //  "ping" -> showPingModal(event)
                 "test" -> event.reply("recieved").queue()
                 "cat" -> event.reply("https://files.esmbot.net/cta/files/$randomass.jpg").queue()
                 "kizzy" -> toiletManufacturingIndustries(event)
@@ -100,7 +100,7 @@ internal class MyBotListener(
             }
         }
 
-    private fun showPingModal(event: SlashCommandInteractionEvent) {
+  /*  private fun showPingModal(event: SlashCommandInteractionEvent) {
         if (!event.user.idLong.hasFullAccess()) {
             event.reply("You can't access this command.").setEphemeral(true).queue()
             return
@@ -119,7 +119,7 @@ internal class MyBotListener(
             .build()
         event.replyModal(modal).queue()
     }
-
+*/
     private fun replyWithBotInfo(event: SlashCommandInteractionEvent) {
         val ownerId = userIdConfiguration.ownerId
         val userIds = setOf(ownerId) + userIdConfiguration.hostIds
