@@ -1,6 +1,6 @@
 package gb.paintdev;
 
-import de.kizzyjune.KizzyUtil;
+import shared.KizzyUtil;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;

@@ -1,4 +1,4 @@
-package de.kizzyjune;
+package shared;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;

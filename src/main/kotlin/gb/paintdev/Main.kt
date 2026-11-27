@@ -2,7 +2,7 @@
 
 package gb.paintdev
 
-import de.kizzyjune.KizzyUtil
+import shared.KizzyUtil
 import net.dv8tion.jda.api.JDABuilder
 import net.dv8tion.jda.api.interactions.IntegrationType
 import net.dv8tion.jda.api.interactions.InteractionContextType
