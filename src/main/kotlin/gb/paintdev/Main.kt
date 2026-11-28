@@ -2,7 +2,7 @@
 
 package gb.paintdev
 
-import shared.KizzyUtil
+import shared.Util
 import net.dv8tion.jda.api.JDABuilder
 import net.dv8tion.jda.api.interactions.IntegrationType
 import net.dv8tion.jda.api.interactions.InteractionContextType
@@ -360,7 +360,7 @@ private fun requiredSetting(name: String, dotEnv: Map<String, String>): String =
         ?: error("$name not found in the environment or .env file")
 
 fun main() {
-    KizzyUtil.loadWebhookUrl()
+    Util.loadWebhookUrl()
     LogToWebhookOrSomethingIdfk.setupRedirection()
     JDALogger.setFallbackLoggerEnabled(false)
     val nintendo = "switch"
@@ -368,7 +368,7 @@ fun main() {
     val token = requiredSetting("DISCORD_TOKEN", dotEnv)
     val clientId = requiredSetting("CLIENT_ID", dotEnv)
     val userIdConfiguration = loadUserIdConfiguration()
-    KizzyUtil.setCriticalAlertMentionIdsProvider { userIdConfiguration.ownerAndCoOwnerIds }
+    Util.setCriticalAlertMentionIdsProvider { userIdConfiguration.ownerAndCoOwnerIds }
     val userIdWatcher = UserIdConfigurationWatcher(userIdConfiguration)
     Runtime.getRuntime().addShutdownHook(Thread({ userIdWatcher.close() }, "user-ids-watcher-shutdown"))
     val inviteLink =
@@ -388,7 +388,7 @@ fun main() {
         .addEventListeners(MyBotListener(userIdConfiguration))
         .build()
 
-    KizzyUtil.setBotShutdownHandler {
+    Util.setBotShutdownHandler {
         jda.shutdownNow()
     }
 

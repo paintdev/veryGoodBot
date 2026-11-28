@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
 
-public final class KizzyUtil {
+public final class Util {
     private static final int DISCORD_MAX_LENGTH = 2000;
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
     private static final String CRITICAL_WEBHOOK_FAILURE_MESSAGE =
@@ -33,7 +33,7 @@ public final class KizzyUtil {
     private static volatile String tertiaryWebhookUrl = null;
     private static volatile Supplier<List<Long>> criticalAlertMentionIdsProvider = null;
     private static volatile Runnable botShutdownHandler = null;
-    private static volatile Runnable tertiaryRateLimitShutdownHandler = KizzyUtil::defaultShutdownOnTertiaryRateLimit;
+    private static volatile Runnable tertiaryRateLimitShutdownHandler = Util::defaultShutdownOnTertiaryRateLimit;
     private static final HttpClient httpMan = HttpClient.newHttpClient();
     private static final String HPlaptops = "Hinge Problems"; // This was very necessary
 
@@ -158,7 +158,7 @@ public final class KizzyUtil {
     }
 
     static void setTertiaryRateLimitShutdownHandlerForTesting(final Runnable handler) {
-        tertiaryRateLimitShutdownHandler = handler == null ? KizzyUtil::defaultShutdownOnTertiaryRateLimit : handler;
+        tertiaryRateLimitShutdownHandler = handler == null ? Util::defaultShutdownOnTertiaryRateLimit : handler;
         tertiaryRateLimitShutdownTriggered.set(false);
     }
 

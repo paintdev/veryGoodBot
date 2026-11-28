@@ -1,6 +1,6 @@
 package gb.paintdev;
 
-import shared.KizzyUtil;
+import shared.Util;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -77,7 +77,7 @@ public class LogToWebhookOrSomethingIdfk {
         if (SHUTDOWN_HOOK_REGISTERED.compareAndSet(false, true)) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 CustomOutputStream current = activeDestination;
-                if (current != null && !KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
+                if (current != null && !Util.isTertiaryRateLimitShutdownTriggered()) {
                     current.flushPendingSync(MAX_SHUTDOWN_BATCHES);
                 }
             }, "webhook-log-shutdown"));
@@ -374,11 +374,11 @@ public class LogToWebhookOrSomethingIdfk {
         }
 
         private boolean sendNextBatch(boolean waitForCompletion) {
-            if (KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
+            if (Util.isTertiaryRateLimitShutdownTriggered()) {
                 return false;
             }
             synchronized (sendLock) {
-                if (KizzyUtil.isTertiaryRateLimitShutdownTriggered()) {
+                if (Util.isTertiaryRateLimitShutdownTriggered()) {
                     return false;
                 }
                 String first = pendingMessages.pollFirst();
@@ -413,9 +413,9 @@ public class LogToWebhookOrSomethingIdfk {
                     String payload = CODEBLOCK_PREFIX + batch + CODEBLOCK_SUFFIX;
                     lastSendTimeMs = System.currentTimeMillis();
                     if (waitForCompletion) {
-                        KizzyUtil.logAsyncWithFuture(payload).get(SYNC_FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                        Util.logAsyncWithFuture(payload).get(SYNC_FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                     } else {
-                        KizzyUtil.logAsync(payload);
+                        Util.logAsync(payload);
                     }
                 } catch (Throwable t) {
                     String detail = t.getMessage();
@@ -424,7 +424,7 @@ public class LogToWebhookOrSomethingIdfk {
                     }
                     String consoleError = "Failed to dispatch webhook log batch: " + detail;
                     ORIGINAL_ERR.println(consoleError);
-                    KizzyUtil.reportWebhookErrorAsync(consoleError, t);
+                    Util.reportWebhookErrorAsync(consoleError, t);
                 } finally {
                     SENDING.set(false);
                 }

@@ -242,7 +242,7 @@ internal class MyBotListener(
             System.gc()
             println("Requested garbage collection $i times")
         }
-        event.reply("Garbage collection requested like 500 times lol").queue()
+        event.reply("Garbage collection requested 69420 times lol, rest in piss server").queue()
     }
 
     private fun toiletManufacturingIndustries(event: SlashCommandInteractionEvent) {

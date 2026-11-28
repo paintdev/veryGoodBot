@@ -1,13 +1,8 @@
 package gb.paintdev
 
-import java.time.Duration
-import java.time.Instant
+import de.kizzyjune.KizzyUtilTheSecond
 
+@Deprecated("For removal, fixed buggy implementation")
 object UptimeTracker {
-    private val startedAt: Instant = Instant.now()
-
-    fun formattedUptime(): String {
-        val uptime = Duration.between(startedAt, Instant.now())
-        return "${uptime.toHours()}h ${uptime.toMinutesPart()}m ${uptime.toSecondsPart()}s"
-    }
+    fun formattedUptime(): String = KizzyUtilTheSecond.uptime()
 }
