@@ -21,7 +21,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.4.0-solar-eclipse" // Next major release the repo becomes public and things happen
+const val appVersion = "b1.5.0-galaxy-pets" // Instant skip to next major version because a lot of the things happened I think
 const val testVersion = false
 val versionString: String = System.getProperty("java.version")
 

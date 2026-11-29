@@ -43,6 +43,9 @@ internal class MyBotListener(
                 return@runLogged
             }
 
+            println("👍")
+            println("${event.name} command issued by ${event.user.name} (${event.user.id})")
+
             val randomass = ThreadLocalRandom.current().nextInt(0, 10001)
 
             when (event.name) {
@@ -145,9 +148,10 @@ internal class MyBotListener(
             Uptime: ${UptimeTracker.formattedUptime()}
             Host OS time: ${KizzysNotSoGreatDateTimeThing.currentDateTime(on = true)}
             Java version: $versionString
-            Made by: [$ownerUsername](<https://discord.com/users/$ownerId>)
-            Hosted by: $hosts
+            Bot owned by: [$ownerUsername](<https://discord.com/users/$ownerId>)
+            Bot hosted by: $hosts
             -# <:Kotlinicon:1567616300698701914> Written in Kotlin
+            -# very good bot is a bot made by [paintdev](<https://discord.com/users/1195054908005687446>). [GitHub](<https://github.com/paintdev/veryGoodBot>)
             """.trimIndent()
                 ).queue()
             } else {
@@ -158,9 +162,10 @@ internal class MyBotListener(
             Uptime: ${UptimeTracker.formattedUptime()}
             Host OS time: ${KizzysNotSoGreatDateTimeThing.currentDateTime(on = true)}
             Java version: $versionString
-            Made by: [$ownerUsername](<https://discord.com/users/$ownerId>)
-            Hosted by: $hosts
+            Bot owned by: [$ownerUsername](<https://discord.com/users/$ownerId>)
+            Bot hosted by: $hosts
             -# <:Kotlinicon:1567616300698701914> Written in Kotlin
+            -# very good bot is a bot made by [paintdev](<https://discord.com/users/1195054908005687446>) ([GitHub](<https://github.com/paintdev/veryGoodBot>))
             """.trimIndent()
                 ).queue()
             }
