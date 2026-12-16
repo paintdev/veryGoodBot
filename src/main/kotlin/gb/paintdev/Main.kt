@@ -2,6 +2,9 @@
 
 package gb.paintdev
 
+import de.kizzyjune.KizzyUtilTheSecond
+import gb.paintdev.funcommands.FunCommandListener
+import gb.paintdev.funcommands.FunCommandRegistry
 import shared.Util
 import net.dv8tion.jda.api.JDABuilder
 import net.dv8tion.jda.api.interactions.IntegrationType
@@ -19,11 +22,13 @@ import java.nio.file.WatchService
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 import kotlin.system.exitProcess
 
-const val appVersion = "b1.5.0-galaxy-pets" // Instant skip to next major version because a lot of the things happened I think
+const val appVersion = "b1.5.1-galaxy-things"
 const val testVersion = false
 val versionString: String = System.getProperty("java.version")
+internal const val MAX_SHUTDOWN_DELAY_SECONDS: Long = 365L * 24L * 60L * 60L
 
 internal enum class UserFlag {
     OWNER,
@@ -49,7 +54,9 @@ internal data class UserIdConfiguration(
     private val filePath: Path
 ) {
     val ownerId: Long
-        get() = flagsByUserId.entries.single { UserFlag.OWNER in it.value }.key
+        get() = synchronized(this) {
+            flagsByUserId.entries.single { UserFlag.OWNER in it.value }.key
+        }
 
     val ownerAndCoOwnerIds: List<Long>
         get() = synchronized(this) {
@@ -64,7 +71,15 @@ internal data class UserIdConfiguration(
         }
 
     val hostIds: Set<Long>
-        get() = flagsByUserId.filterValues { UserFlag.HOST in it }.keys
+        get() = synchronized(this) {
+            flagsByUserId.filterValues { UserFlag.HOST in it }.keys.toSet()
+        }
+
+    fun snapshotOwnerAndHostIds(): Pair<Long, Set<Long>> = synchronized(this) {
+        val owner = flagsByUserId.entries.single { UserFlag.OWNER in it.value }.key
+        val hosts = flagsByUserId.filterValues { UserFlag.HOST in it }.keys.toSet()
+        owner to hosts
+    }
 
     fun isBanned(userId: Long, at: Instant = Instant.now()): Boolean = synchronized(this) {
         UserFlag.BANNED in flagsByUserId[userId].orEmpty() ||
@@ -84,6 +99,24 @@ internal data class UserIdConfiguration(
         }
     }
 
+    fun canBanTarget(actorId: Long, targetId: Long): Boolean = synchronized(this) {
+        if (actorId == targetId || !canManageBans(actorId)) {
+            return@synchronized false
+        }
+        permissionTierLocked(actorId) > permissionTierLocked(targetId)
+    }
+
+    private fun permissionTierLocked(userId: Long): Int {
+        val flags = flagsByUserId[userId].orEmpty()
+        return when {
+            UserFlag.OWNER in flags -> 4
+            UserFlag.CO_OWNER in flags -> 3
+            UserFlag.ALL_ACCESS in flags -> 2
+            UserFlag.ADMIN in flags -> 1
+            else -> 0
+        }
+    }
+
     @Synchronized
     fun reloadFromDisk() {
         val refreshed = loadUserIdConfiguration(filePath)
@@ -97,8 +130,9 @@ internal data class UserIdConfiguration(
     fun addBan(userId: Long, endsAt: Instant?) {
         val flags = flagsByUserId[userId].orEmpty() - UserFlag.BANNED
         val previousWindow = banWindowsByUserId[userId]
-        val startsAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
-        val window = endsAt?.let { BanWindow(startsAt, it) }
+        val startsAt = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        val normalizedEndsAt = endsAt?.truncatedTo(ChronoUnit.SECONDS)
+        val window = normalizedEndsAt?.let { BanWindow(startsAt, it) }
         val previousFlags = flagsByUserId[userId]
 
         flagsByUserId[userId] = flags
@@ -123,7 +157,12 @@ internal data class UserIdConfiguration(
         val previousFlags = flagsByUserId[userId]
         val previousWindow = banWindowsByUserId[userId]
 
-        flagsByUserId[userId] = previousFlags.orEmpty() - UserFlag.BANNED
+        val nextFlags = previousFlags.orEmpty() - UserFlag.BANNED
+        if (nextFlags.isEmpty()) {
+            flagsByUserId.remove(userId)
+        } else {
+            flagsByUserId[userId] = nextFlags
+        }
         banWindowsByUserId.remove(userId)
 
         try {
@@ -137,28 +176,35 @@ internal data class UserIdConfiguration(
 
     private fun save() {
         val lines = flagsByUserId.map { (userId, flags) ->
-            val roleFlags = flags.map { flag ->
-                when (flag) {
-                    UserFlag.OWNER -> "--owner"
-                    UserFlag.ALL_ACCESS -> "--allAccess"
-                    UserFlag.HOST -> "--host"
-                    UserFlag.ADMIN -> "--admin"
-                    UserFlag.BANNED -> "--banned"
-                    UserFlag.CO_OWNER -> "--co-owner"
+            buildList {
+                add(userId.toString())
+                flags.forEach { flag ->
+                    add(
+                        when (flag) {
+                            UserFlag.OWNER -> "--owner"
+                            UserFlag.ALL_ACCESS -> "--allAccess"
+                            UserFlag.HOST -> "--host"
+                            UserFlag.ADMIN -> "--admin"
+                            UserFlag.BANNED -> "--banned"
+                            UserFlag.CO_OWNER -> "--co-owner"
+                        }
+                    )
                 }
-            }
-            val banWindow = banWindowsByUserId[userId]?.let {
-                " --banned-from-${it.startsAt.epochSecond}-to-${it.endsAt.epochSecond}"
-            }.orEmpty()
-            "$userId ${roleFlags.joinToString(" ")}$banWindow".trim()
+                banWindowsByUserId[userId]?.let {
+                    add("--banned-from-${it.startsAt.epochSecond}-to-${it.endsAt.epochSecond}")
+                }
+            }.joinToString(" ")
         }
-        val temporaryFile = Files.createTempFile(filePath.toAbsolutePath().parent, "userIDs-", ".tmp")
+        val absolutePath = filePath.toAbsolutePath().normalize()
+        val parent = absolutePath.parent ?: error("User ID configuration file must have a parent directory")
+        Files.createDirectories(parent)
+        val temporaryFile = Files.createTempFile(parent, "userIDs-", ".tmp")
         try {
             Files.write(temporaryFile, lines)
             try {
-                Files.move(temporaryFile, filePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                Files.move(temporaryFile, absolutePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                Files.move(temporaryFile, filePath, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(temporaryFile, absolutePath, StandardCopyOption.REPLACE_EXISTING)
             }
         } finally {
             Files.deleteIfExists(temporaryFile)
@@ -176,13 +222,21 @@ internal class UserIdConfigurationWatcher(
 
     init {
         val parent = absoluteFile.parent
-            ?: error("Cannot watch user ID file without a parent directory: $absoluteFile")
-        parent.register(
-            watchService,
-            StandardWatchEventKinds.ENTRY_CREATE,
-            StandardWatchEventKinds.ENTRY_MODIFY,
-            StandardWatchEventKinds.ENTRY_DELETE
-        )
+            ?: run {
+                watchService.close()
+                error("Cannot watch user ID file without a parent directory: $absoluteFile")
+            }
+        try {
+            parent.register(
+                watchService,
+                StandardWatchEventKinds.ENTRY_CREATE,
+                StandardWatchEventKinds.ENTRY_MODIFY,
+                StandardWatchEventKinds.ENTRY_DELETE
+            )
+        } catch (throwable: Throwable) {
+            watchService.close()
+            throw throwable
+        }
 
         thread = Thread({
             watchLoop(configuration)
@@ -251,7 +305,8 @@ internal fun loadUserIdConfiguration(path: Path = Path.of("userIDs.txt")): UserI
 
     val flagsByUserId = linkedMapOf<Long, Set<UserFlag>>()
     val banWindowsByUserId = linkedMapOf<Long, BanWindow>()
-    Files.readAllLines(path).forEachIndexed { index, line ->
+    Files.readAllLines(path).forEachIndexed { index, rawLine ->
+        val line = if (index == 0) rawLine.removePrefix("\uFEFF") else rawLine
         val tokens = line.substringBefore('#').trim().split(WHITESPACE).filter(String::isNotEmpty)
         if (tokens.isNotEmpty()) {
             val idToken = tokens.first()
@@ -282,7 +337,7 @@ internal fun loadUserIdConfiguration(path: Path = Path.of("userIDs.txt")): UserI
                         "--admin" -> UserFlag.ADMIN
                         "--banned" -> UserFlag.BANNED
                         "--co-owner" -> UserFlag.CO_OWNER
-                        else -> error("Unknown flag '$token' on line ${index + 1} of ${path.fileName}")
+                        else -> throw IllegalArgumentException("Unknown flag '$token' on line ${index + 1} of ${path.fileName}")
                     }
                 }
             }
@@ -304,7 +359,7 @@ internal fun loadUserIdConfiguration(path: Path = Path.of("userIDs.txt")): UserI
 
 internal fun parseBanWindowFlag(token: String, line: Int, fileName: String): BanWindow {
     val match = BAN_WINDOW_FLAG.matchEntire(token)
-        ?: error("Invalid timed ban on line $line of $fileName: expected --banned-from-<date>-to-<date>")
+        ?: throw IllegalArgumentException("Invalid timed ban on line $line of $fileName: expected --banned-from-<date>-to-<date>")
     val startsAt = parseBanDate(match.groupValues[1], isEndDate = false)
     val endsAt = parseBanDate(match.groupValues[2], isEndDate = true)
     require(!endsAt.isBefore(startsAt)) {
@@ -314,11 +369,14 @@ internal fun parseBanWindowFlag(token: String, line: Int, fileName: String): Ban
 }
 
 internal fun parseBanDate(value: String, isEndDate: Boolean): Instant {
-    val instant = if (UNIX_TIMESTAMP.matches(value)) {
-        Instant.ofEpochSecond(value.toLongOrNull() ?: error("Unix timestamp is out of range: $value"))
+    val trimmed = value.trim()
+    val instant = if (UNIX_TIMESTAMP.matches(trimmed)) {
+        val epochSecond = trimmed.toLongOrNull()
+            ?: throw IllegalArgumentException("Unix timestamp is out of range: $trimmed")
+        Instant.ofEpochSecond(epochSecond)
     } else {
-        val match = DATE_VALUE.matchEntire(value)
-            ?: error("Invalid date '$value': use a Unix timestamp or DD-MM-YYYY")
+        val match = DATE_VALUE.matchEntire(trimmed)
+            ?: throw IllegalArgumentException("Invalid date '$trimmed': use a Unix timestamp or DD-MM-YYYY")
         val date = LocalDate.of(match.groupValues[3].toInt(), match.groupValues[2].toInt(), match.groupValues[1].toInt())
         val startOfDate = date.atStartOfDay().toInstant(ZoneOffset.UTC)
         if (isEndDate) startOfDate.plusSeconds(86_399) else startOfDate
@@ -331,15 +389,16 @@ private val BAN_WINDOW_FLAG = Regex("--banned-from-(.+)-to-(.+)")
 private val UNIX_TIMESTAMP = Regex("\\d{1,19}")
 private val DATE_VALUE = Regex("(\\d{2})-(\\d{2})-(\\d{4})") // Oh, dear god Reg(S)Ex
 
-private fun loadDotEnv(): Map<String, String> {
-    val envFile = Path.of(".env")
+internal fun loadDotEnv(envFile: Path = Path.of(".env")): Map<String, String> {
     if (!Files.exists(envFile)) {
         return emptyMap()
     }
 
     return Files.readAllLines(envFile)
         .asSequence()
-        .map(String::trim)
+        .mapIndexed { index, rawLine ->
+            (if (index == 0) rawLine.removePrefix("\uFEFF") else rawLine).trim()
+        }
         .filter { it.isNotEmpty() && !it.startsWith("#") }
         .mapNotNull { line ->
             val separator = line.indexOf('=')
@@ -347,7 +406,14 @@ private fun loadDotEnv(): Map<String, String> {
                 null
             } else {
                 val key = line.substring(0, separator).trim()
-                val value = line.substring(separator + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+                val rawValue = line.substring(separator + 1).trim()
+                val value = when {
+                    rawValue.length >= 2 && rawValue.startsWith("\"") && rawValue.endsWith("\"") ->
+                        rawValue.substring(1, rawValue.length - 1)
+                    rawValue.length >= 2 && rawValue.startsWith("'") && rawValue.endsWith("'") ->
+                        rawValue.substring(1, rawValue.length - 1)
+                    else -> rawValue
+                }
                 key to value
             }
         }
@@ -385,7 +451,7 @@ fun main() {
 
     val jda = JDABuilder.createDefault(token)
         .enableIntents(GatewayIntent.GUILD_MESSAGES, GatewayIntent.MESSAGE_CONTENT)
-        .addEventListeners(MyBotListener(userIdConfiguration))
+        .addEventListeners(MyBotListener(userIdConfiguration), FunCommandListener(userIdConfiguration))
         .build()
 
     Util.setBotShutdownHandler {
@@ -394,10 +460,13 @@ fun main() {
 
     jda.updateCommands()
         .addCommands(buildSlashCommands())
-        .queue()
+        .queue(
+            {},
+            { error -> LogToWebhookOrSomethingIdfk.logException("Failed to register slash commands", error) }
+        )
 
     jda.awaitReady()
-    println("Bot is ready. ${UptimeTracker.formattedUptime()}") // DO NOT UNDER ANY CIRCUMSTANCES DELETE THE ${UptimeTracker.formattedUptime()} THING THAT IS IN THE PRINTLN, IT BREAKS THE UPTIME!!! (That one "temporary" fix which is permanent)
+    println("Bot is ready. ${KizzyUtilTheSecond.uptime()}")
 
     if (nintendo == "switch") {
         println("Nintendo switch detected 🤣🤣🤣🤣🤣🤣")
@@ -409,12 +478,15 @@ fun main() {
 }
 
 internal fun buildSlashCommands() = listOf(
-   // useless shit userCommand("ping", "Checks whether an address is reachable"),
+    userCommand("ping", "Checks whether an address is reachable"),
     userCommand("cat", "random kitty cat pic :3"),
     userCommand("test", "Tests the bot"),
     userCommand("kizzy", "Send a greeting"),
     userCommand("shutdown", "Stops the bot")
-        .addOption(OptionType.INTEGER, "secs", "Seconds to shut down from now (default 10)", false),
+        .addOptions(
+            OptionData(OptionType.INTEGER, "secs", "Seconds to shut down from now (default 10)", false)
+                .setRequiredRange(0L, MAX_SHUTDOWN_DELAY_SECONDS)
+        ),
     userCommand("info", "Shows bot status and version"),
     userCommand("garbagecollection", "Requests JVM garbage collection"),
     userCommand("banfrombot", "Restricts a user from using the bot")
@@ -429,7 +501,7 @@ internal fun buildSlashCommands() = listOf(
     moderationCommand("warn", "Issue a server warning")
         .addOption(OptionType.STRING, "reason", "Reason for the warning", false),
     moderationCommand("mute", "Timeout a server member")
-        .addOption(OptionType.STRING, "duration", "Duration such as 1s, 5m, 2h, or 1d", false)
+        .addOption(OptionType.STRING, "duration", "Duration such as 1s, 5m, 2h, or 1d", true)
         .addOption(OptionType.STRING, "reason", "Reason for the timeout", false),
     moderationCommand("kick", "Kick a server member")
         .addOption(OptionType.STRING, "reason", "Reason for the kick", false),
@@ -451,10 +523,11 @@ internal fun buildSlashCommands() = listOf(
                 .addChoice("Competing", "competing")
                 .addChoice("Custom status", "custom")
                 .addChoice("Streaming", "streaming"),
-            OptionData(OptionType.STRING, "text", "Activity text", false),
+            OptionData(OptionType.STRING, "text", "Activity text", false)
+                .setMaxLength(128),
             OptionData(OptionType.STRING, "stream-url", "Twitch or YouTube URL (for streaming)", false)
         )
-)
+) + FunCommandRegistry.buildCommands()
 
 private fun userCommand(
     name: String,
@@ -467,4 +540,6 @@ private fun moderationCommand(
     name: String,
     description: String
 ) = Commands.slash(name, description)
+    .setIntegrationTypes(IntegrationType.GUILD_INSTALL)
+    .setContexts(InteractionContextType.GUILD)
     .addOption(OptionType.USER, "user", "Target user", true)

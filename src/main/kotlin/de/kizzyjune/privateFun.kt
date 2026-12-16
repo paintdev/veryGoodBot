@@ -5,8 +5,9 @@ import java.security.SecureRandom
 // import gb.paintdev.privateFun (also sometimes)
 
 object privateFun {
+    private val secran = SecureRandom()
+
     fun theCoolStuff(): String {
-        val secran = SecureRandom()
         return when (secran.nextInt(Byte.MIN_VALUE.toInt(), Byte.MAX_VALUE.toInt() + 1)) {
             Byte.MIN_VALUE.toInt() -> "I farted"
             -127 -> "poop"

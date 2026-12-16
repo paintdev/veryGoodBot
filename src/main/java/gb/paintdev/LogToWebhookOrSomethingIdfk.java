@@ -10,11 +10,14 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 public class LogToWebhookOrSomethingIdfk {
@@ -28,8 +31,10 @@ public class LogToWebhookOrSomethingIdfk {
     private static final String ANSI_WARNING = "\u001B[38;2;255;216;0m";
     private static final String ANSI_RESET = "\u001B[0m";
     private static final long SEND_INTERVAL_MS = 1000L;
+    private static final long SEND_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(SEND_INTERVAL_MS);
     private static final long SYNC_FLUSH_TIMEOUT_SECONDS = 5L;
     private static final int MAX_SHUTDOWN_BATCHES = 10;
+    private static final int MAX_PENDING_MESSAGES = 1000;
     private static final PrintStream ORIGINAL_OUT = System.out;
     private static final PrintStream ORIGINAL_ERR = System.err;
 
@@ -98,11 +103,9 @@ public class LogToWebhookOrSomethingIdfk {
         if (destination != null) {
             destination.enqueueFormattedError(formatted);
         } else {
-            CustomOutputStream temp = new CustomOutputStream();
-            temp.enqueueFormattedError(formatted);
-            temp.flushPendingSync(MAX_SHUTDOWN_BATCHES);
-            try {
-                temp.close();
+            try (CustomOutputStream temp = new CustomOutputStream(false)) {
+                temp.enqueueFormattedError(formatted);
+                temp.flushPendingSync(MAX_SHUTDOWN_BATCHES);
             } catch (IOException ignored) {
             }
         }
@@ -123,11 +126,9 @@ public class LogToWebhookOrSomethingIdfk {
             destination.enqueueFormattedError(formatted);
             destination.flushPendingSync(MAX_SHUTDOWN_BATCHES);
         } else {
-            CustomOutputStream temp = new CustomOutputStream();
-            temp.enqueueFormattedError(formatted);
-            temp.flushPendingSync(MAX_SHUTDOWN_BATCHES);
-            try {
-                temp.close();
+            try (CustomOutputStream temp = new CustomOutputStream(false)) {
+                temp.enqueueFormattedError(formatted);
+                temp.flushPendingSync(MAX_SHUTDOWN_BATCHES);
             } catch (IOException ignored) {
             }
         }
@@ -200,22 +201,32 @@ public class LogToWebhookOrSomethingIdfk {
         private final ByteArrayOutputStream outBuffer = new ByteArrayOutputStream();
         private final ByteArrayOutputStream errBuffer = new ByteArrayOutputStream();
         private final ConcurrentLinkedDeque<String> pendingMessages = new ConcurrentLinkedDeque<>();
+        private final AtomicInteger pendingMessageCount = new AtomicInteger(0);
         private final Object sendLock = new Object();
         private final ScheduledExecutorService scheduler;
-        private long lastSendTimeMs = 0L;
+        private boolean hasSentOnce = false;
+        private long lastSendTimeNanos = 0L;
 
         public CustomOutputStream() {
-            this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread thread = new Thread(r, "webhook-log-sender");
-                thread.setDaemon(true);
-                return thread;
-            });
-            this.scheduler.scheduleWithFixedDelay(
-                    this::flushNextBatch,
-                    SEND_INTERVAL_MS,
-                    SEND_INTERVAL_MS,
-                    TimeUnit.MILLISECONDS
-            );
+            this(true);
+        }
+
+        private CustomOutputStream(boolean startScheduler) {
+            if (startScheduler) {
+                this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread thread = new Thread(r, "webhook-log-sender");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                this.scheduler.scheduleWithFixedDelay(
+                        this::flushNextBatch,
+                        SEND_INTERVAL_MS,
+                        SEND_INTERVAL_MS,
+                        TimeUnit.MILLISECONDS
+                );
+            } else {
+                this.scheduler = null;
+            }
         }
 
         OutputStream outStream() {
@@ -242,7 +253,9 @@ public class LogToWebhookOrSomethingIdfk {
                 flushBuffer(outBuffer, false);
                 flushBuffer(errBuffer, true);
             }
-            scheduler.shutdown();
+            if (scheduler != null) {
+                scheduler.shutdown();
+            }
         }
 
         void enqueueFormattedError(String text) {
@@ -267,7 +280,7 @@ public class LogToWebhookOrSomethingIdfk {
                 return;
             }
             synchronized (targetBuffer) {
-                if (b == '\n') {
+                if ((b & 0xFF) == '\n') {
                     String line = drainBufferLocked(targetBuffer);
                     if (line != null) {
                         enqueueLine(line, isErrorStream);
@@ -342,7 +355,7 @@ public class LogToWebhookOrSomethingIdfk {
             if (line.isBlank() || isInternalWebhookError(line)) {
                 return;
             }
-            String sanitized = line.replace("```", "``\u200B`");
+            String sanitized = sanitizeForCodeBlock(line);
             String prefix = level.ansiPrefix;
             String suffix = level.ansiSuffix;
             int maxChunkLength = MAX_CONTENT_LENGTH - prefix.length() - suffix.length();
@@ -354,9 +367,30 @@ public class LogToWebhookOrSomethingIdfk {
                 if (end < length && Character.isHighSurrogate(sanitized.charAt(end - 1))) {
                     end--;
                 }
-                pendingMessages.addLast(prefix + sanitized.substring(start, end) + suffix);
+                enqueueBoundedMessage(prefix + sanitized.substring(start, end) + suffix);
                 start = end;
             }
+        }
+
+        static String sanitizeForCodeBlock(String line) {
+            return line.replace("``", "`\u200B`");
+        }
+
+        private void enqueueBoundedMessage(String message) {
+            pendingMessages.addLast(message);
+            if (pendingMessageCount.incrementAndGet() > MAX_PENDING_MESSAGES) {
+                if (pendingMessages.pollFirst() != null) {
+                    pendingMessageCount.decrementAndGet();
+                }
+            }
+        }
+
+        private String pollPendingMessage() {
+            String message = pendingMessages.pollFirst();
+            if (message != null) {
+                pendingMessageCount.decrementAndGet();
+            }
+            return message;
         }
 
         private static LogLevel classifyLine(String line, boolean isErrorStream) {
@@ -381,7 +415,7 @@ public class LogToWebhookOrSomethingIdfk {
                 if (Util.isTertiaryRateLimitShutdownTriggered()) {
                     return false;
                 }
-                String first = pendingMessages.pollFirst();
+                String first = pollPendingMessage();
                 if (first == null) {
                     return false;
                 }
@@ -394,37 +428,65 @@ public class LogToWebhookOrSomethingIdfk {
                     if (batch.length() + 1 + next.length() > MAX_CONTENT_LENGTH) {
                         break;
                     }
-                    pendingMessages.pollFirst();
-                    batch.append('\n').append(next);
+                    String polled = pollPendingMessage();
+                    if (polled == null) {
+                        break;
+                    }
+                    if (batch.length() + 1 + polled.length() > MAX_CONTENT_LENGTH) {
+                        pendingMessages.addFirst(polled);
+                        pendingMessageCount.incrementAndGet();
+                        break;
+                    }
+                    batch.append('\n').append(polled);
                 }
 
-                long now = System.currentTimeMillis();
-                long elapsed = now - lastSendTimeMs;
-                if (lastSendTimeMs > 0L && elapsed < SEND_INTERVAL_MS) {
-                    try {
-                        Thread.sleep(SEND_INTERVAL_MS - elapsed);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
+                long nowNanos = System.nanoTime();
+                long elapsedNanos = nowNanos - lastSendTimeNanos;
+                if (hasSentOnce && elapsedNanos < SEND_INTERVAL_NANOS) {
+                    long sleepMillis = TimeUnit.NANOSECONDS.toMillis(SEND_INTERVAL_NANOS - elapsedNanos);
+                    if (sleepMillis > 0L) {
+                        try {
+                            Thread.sleep(sleepMillis);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
                     }
                 }
 
                 SENDING.set(true);
                 try {
                     String payload = CODEBLOCK_PREFIX + batch + CODEBLOCK_SUFFIX;
-                    lastSendTimeMs = System.currentTimeMillis();
+                    hasSentOnce = true;
+                    lastSendTimeNanos = System.nanoTime();
                     if (waitForCompletion) {
                         Util.logAsyncWithFuture(payload).get(SYNC_FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                     } else {
                         Util.logAsync(payload);
                     }
                 } catch (Throwable t) {
-                    String detail = t.getMessage();
+                    if (t instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    Throwable cause = unwrapThrowable(t);
+                    String detail = cause.getMessage();
                     if (detail == null || detail.isBlank()) {
-                        detail = t.getClass().getSimpleName();
+                        detail = cause.getClass().getSimpleName();
+                    } else {
+                        detail = detail.replaceAll("\\R+", " ").trim();
                     }
                     String consoleError = "Failed to dispatch webhook log batch: " + detail;
                     ORIGINAL_ERR.println(consoleError);
-                    Util.reportWebhookErrorAsync(consoleError, t);
+                    if (waitForCompletion) {
+                        try {
+                            Util.reportWebhookErrorAsync(consoleError, cause)
+                                    .get(SYNC_FLUSH_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                        } catch (Throwable ignored) {
+                        }
+                    } else {
+                        Util.reportWebhookErrorAsync(consoleError, cause);
+                    }
                 } finally {
                     SENDING.set(false);
                 }
@@ -432,12 +494,30 @@ public class LogToWebhookOrSomethingIdfk {
             }
         }
 
-        private static boolean isInternalWebhookError(String line) {
+        private static Throwable unwrapThrowable(Throwable t) {
+            Throwable current = t;
+            int depth = 0;
+            while (current != null
+                    && (current instanceof ExecutionException || current instanceof CompletionException)
+                    && current.getCause() != null
+                    && current.getCause() != current
+                    && depth < 16) {
+                current = current.getCause();
+                depth++;
+            }
+            return current != null ? current : t;
+        }
+
+        static boolean isInternalWebhookError(String line) {
             return line.startsWith("Async webhook failed")
                     || line.startsWith("Sync webhook failed")
                     || line.startsWith("Secondary webhook failed")
                     || line.startsWith("Tertiary webhook failed")
                     || line.startsWith("Failed to dispatch webhook log batch")
+                    || line.startsWith("Malformed webhook URL")
+                    || line.startsWith("Malformed secondary webhook URL")
+                    || line.startsWith("Malformed tertiary webhook URL")
+                    || line.equals("(Warning) Webhook URL file doesn't exist")
                     || line.equals("Can't log to webhook: no URL");
         }
 

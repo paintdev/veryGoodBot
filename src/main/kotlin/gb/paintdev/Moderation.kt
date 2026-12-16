@@ -68,12 +68,13 @@ internal class WarningStore(private val path: Path = Path.of("warnings.txt")) {
 
     private fun load(): MutableMap<Pair<Long, Long>, Int> {
         if (!Files.exists(path)) return mutableMapOf()
-        return Files.readAllLines(path)
-            .asSequence()
-            .map(String::trim)
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .mapIndexed { index, line ->
-                val fields = line.split(WHITESPACE)
+        val loaded = linkedMapOf<Pair<Long, Long>, Int>()
+        Files.readAllLines(path).forEachIndexed { index, rawLine ->
+            val cleanLine = (if (index == 0) rawLine.removePrefix("\uFEFF") else rawLine)
+                .substringBefore('#')
+                .trim()
+            if (cleanLine.isNotEmpty()) {
+                val fields = cleanLine.split(WHITESPACE)
                 require(fields.size == 3) { "Invalid warning record on line ${index + 1} of ${path.fileName}" }
                 val guildId = fields[0].toLongOrNull()
                 val userId = fields[1].toLongOrNull()
@@ -81,10 +82,14 @@ internal class WarningStore(private val path: Path = Path.of("warnings.txt")) {
                 require(guildId != null && guildId > 0 && userId != null && userId > 0 && count != null && count > 0) {
                     "Invalid warning record on line ${index + 1} of ${path.fileName}"
                 }
-                (guildId to userId) to count
+                val key = guildId to userId
+                require(key !in loaded) {
+                    "Duplicate warning record on line ${index + 1} of ${path.fileName}"
+                }
+                loaded[key] = count
             }
-            .toMap()
-            .toMutableMap()
+        }
+        return loaded
     }
 
     private fun persist() {

@@ -14,7 +14,10 @@ import java.net.http.HttpTimeoutException;
 import java.nio.channels.UnresolvedAddressException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -26,6 +29,9 @@ import javax.net.ssl.SSLException;
 public final class Util {
     private static final int DISCORD_MAX_LENGTH = 2000;
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
+    private static final int MAX_CONSOLE_BODY_LENGTH = 500;
+    private static final Duration HTTP_CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    private static final Duration HTTP_REQUEST_TIMEOUT = Duration.ofSeconds(15);
     private static final String CRITICAL_WEBHOOK_FAILURE_MESSAGE =
             "Both very good bot and its warning webhook failed to send messages to their webhooks. This is a major problem. Please check the console logs.";
     private static volatile String webhookUrl = null;
@@ -34,7 +40,9 @@ public final class Util {
     private static volatile Supplier<List<Long>> criticalAlertMentionIdsProvider = null;
     private static volatile Runnable botShutdownHandler = null;
     private static volatile Runnable tertiaryRateLimitShutdownHandler = Util::defaultShutdownOnTertiaryRateLimit;
-    private static final HttpClient httpMan = HttpClient.newHttpClient();
+    private static final HttpClient httpMan = HttpClient.newBuilder()
+            .connectTimeout(HTTP_CONNECT_TIMEOUT)
+            .build();
     private static final String HPlaptops = "Hinge Problems"; // This was very necessary
 
     private static final String const_noUrl = "Can't log to webhook: no URL";
@@ -58,6 +66,7 @@ public final class Util {
                 return;
             }
             final List<String> urls = Files.readAllLines(file).stream()
+                    .map(Util::stripUtf8Bom)
                     .map(String::trim)
                     .filter(line -> !line.isEmpty() && !line.startsWith("#"))
                     .toList();
@@ -92,7 +101,7 @@ public final class Util {
                 }
             }
         } catch (final Throwable t) {
-            handleThrowable(new WebhookThrowable(t.getMessage()));
+            handleThrowable(new WebhookThrowable(t.getMessage(), t));
         }
     }
 
@@ -115,6 +124,13 @@ public final class Util {
         return tertiaryRateLimitShutdownTriggered.get();
     }
 
+    private static String stripUtf8Bom(final String line) {
+        if (line != null && !line.isEmpty() && line.charAt(0) == '\uFEFF') {
+            return line.substring(1);
+        }
+        return line;
+    }
+
     static boolean isValidWebhookUrl(final String url) {
         if (url == null) {
             return false;
@@ -126,7 +142,21 @@ public final class Util {
             return false;
         }
         try {
-            URI.create(url);
+            final URI uri = URI.create(url);
+            final String path = uri.getRawPath();
+            if (path == null || !path.startsWith("/api/webhooks/")) {
+                return false;
+            }
+            final String remainder = path.substring("/api/webhooks/".length());
+            final String[] segments = remainder.split("/", -1);
+            if (segments.length != 2 || segments[0].isEmpty() || segments[1].isEmpty()) {
+                return false;
+            }
+            for (int i = 0; i < segments[0].length(); i++) {
+                if (!Character.isDigit(segments[0].charAt(i))) {
+                    return false;
+                }
+            }
             return true;
         } catch (final IllegalArgumentException e) {
             return false;
@@ -192,10 +222,11 @@ public final class Util {
     }
 
     private static HttpRequest buildRequest(final String targetUrl, final String message) {
-        final String escapedMessage = escapeJson(message);
+        final String escapedMessage = escapeJson(truncateForDiscord(message));
         final String json = "{\"content\": \"" + escapedMessage + "\"}";
         return HttpRequest.newBuilder()
                 .uri(URI.create(targetUrl))
+                .timeout(HTTP_REQUEST_TIMEOUT)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
@@ -299,12 +330,27 @@ public final class Util {
         final Throwable cause = unwrapThrowable(error);
         final String message = cause.getMessage();
         if (message != null && !message.isBlank()) {
-            return message;
+            return sanitizeConsoleText(message, MAX_CONSOLE_BODY_LENGTH);
         }
         return cause.getClass().getSimpleName();
     }
 
-    static String truncateForDiscord(final String message) {
+    private static String sanitizeConsoleText(final String input, final int maxLength) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        final String singleLine = input.replaceAll("\\R+", " ").trim();
+        if (singleLine.length() <= maxLength) {
+            return singleLine;
+        }
+        int end = Math.max(0, maxLength - 3);
+        if (end > 0 && Character.isHighSurrogate(singleLine.charAt(end - 1))) {
+            end--;
+        }
+        return singleLine.substring(0, end) + "...";
+    }
+
+    public static String truncateForDiscord(final String message) {
         if (message == null || message.length() <= DISCORD_MAX_LENGTH) {
             return message == null ? "" : message;
         }
@@ -329,9 +375,10 @@ public final class Util {
         if (mentionIds == null || mentionIds.isEmpty()) {
             return CRITICAL_WEBHOOK_FAILURE_MESSAGE;
         }
+        final Set<Long> uniqueIds = new LinkedHashSet<>();
         final StringBuilder sb = new StringBuilder(CRITICAL_WEBHOOK_FAILURE_MESSAGE);
         for (final Long userId : mentionIds) {
-            if (userId != null && userId > 0) {
+            if (userId != null && userId > 0 && uniqueIds.add(userId)) {
                 sb.append(" <@").append(userId).append('>');
             }
         }
@@ -377,12 +424,15 @@ public final class Util {
             final HttpRequest request = buildRequest(criticalUrl, truncateForDiscord(buildTertiaryWebhookMessage()));
             final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
-                System.err.println("Tertiary webhook failed with status " + response.statusCode() + ": " + response.body());
+                System.err.println("Tertiary webhook failed with status " + response.statusCode() + ": " + sanitizeConsoleText(response.body(), MAX_CONSOLE_BODY_LENGTH));
                 if (response.statusCode() == HTTP_TOO_MANY_REQUESTS) {
                     handleTertiaryRateLimit();
                 }
             }
         } catch (final Throwable t) {
+            if (t instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             System.err.println("Tertiary webhook failed: " + describeThrowable(t));
         }
     }
@@ -402,7 +452,7 @@ public final class Util {
                         if (err != null) {
                             System.err.println("Tertiary webhook failed: " + describeThrowable(err));
                         } else if (res != null && res.statusCode() >= 400) {
-                            System.err.println("Tertiary webhook failed with status " + res.statusCode() + ": " + res.body());
+                            System.err.println("Tertiary webhook failed with status " + res.statusCode() + ": " + sanitizeConsoleText(res.body(), MAX_CONSOLE_BODY_LENGTH));
                             if (res.statusCode() == HTTP_TOO_MANY_REQUESTS) {
                                 handleTertiaryRateLimit();
                             }
@@ -428,10 +478,13 @@ public final class Util {
             final HttpRequest request = buildRequest(fallbackUrl, truncateForDiscord(message));
             final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
-                System.err.println("Secondary webhook failed with status " + response.statusCode() + ": " + response.body());
+                System.err.println("Secondary webhook failed with status " + response.statusCode() + ": " + sanitizeConsoleText(response.body(), MAX_CONSOLE_BODY_LENGTH));
                 sendToTertiaryWebhookSync();
             }
         } catch (final Throwable t) {
+            if (t instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             System.err.println("Secondary webhook failed: " + describeThrowable(t));
             sendToTertiaryWebhookSync();
         }
@@ -453,7 +506,7 @@ public final class Util {
                             System.err.println("Secondary webhook failed: " + describeThrowable(err));
                             return sendToTertiaryWebhookAsync();
                         } else if (res != null && res.statusCode() >= 400) {
-                            System.err.println("Secondary webhook failed with status " + res.statusCode() + ": " + res.body());
+                            System.err.println("Secondary webhook failed with status " + res.statusCode() + ": " + sanitizeConsoleText(res.body(), MAX_CONSOLE_BODY_LENGTH));
                             return sendToTertiaryWebhookAsync();
                         }
                         return CompletableFuture.<Void>completedFuture(null);
@@ -471,6 +524,9 @@ public final class Util {
     }
 
     public static void webhookLogSync(final String message) {
+        if (message == null || message.isEmpty() || tertiaryRateLimitShutdownTriggered.get()) {
+            return;
+        }
         final String targetUrl = webhookUrl;
         if (targetUrl == null) {
             if (hasSentMissingUrlMsg.compareAndSet(false, true)) {
@@ -483,11 +539,14 @@ public final class Util {
             final HttpRequest request = buildRequest(targetUrl, message);
             final HttpResponse<String> response = httpMan.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 400) {
-                final String consoleError = "Sync webhook failed with status " + response.statusCode() + ": " + response.body();
+                final String consoleError = "Sync webhook failed with status " + response.statusCode() + ": " + sanitizeConsoleText(response.body(), MAX_CONSOLE_BODY_LENGTH);
                 System.err.println(consoleError);
                 sendToSecondaryWebhookSync(formatWebhookStatusError(response.statusCode(), consoleError));
             }
         } catch (final Throwable t) {
+            if (t instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             final String consoleError = "Sync webhook failed: " + describeThrowable(t);
             System.err.println(consoleError);
             sendToSecondaryWebhookSync(formatWebhookExceptionError(t, consoleError));
@@ -499,6 +558,9 @@ public final class Util {
     }
 
     public static CompletableFuture<Void> logAsyncWithFuture(final String message) {
+        if (message == null || message.isEmpty() || tertiaryRateLimitShutdownTriggered.get()) {
+            return CompletableFuture.completedFuture(null);
+        }
         final String targetUrl = webhookUrl;
         if (targetUrl == null) {
             if (hasSentMissingUrlMsg.compareAndSet(false, true)) {
@@ -516,7 +578,7 @@ public final class Util {
                             System.err.println(consoleError);
                             return sendToSecondaryWebhookAsync(formatWebhookExceptionError(err, consoleError));
                         } else if (res != null && res.statusCode() >= 400) {
-                            final String consoleError = "Async webhook failed with status " + res.statusCode() + ": " + res.body();
+                            final String consoleError = "Async webhook failed with status " + res.statusCode() + ": " + sanitizeConsoleText(res.body(), MAX_CONSOLE_BODY_LENGTH);
                             System.err.println(consoleError);
                             return sendToSecondaryWebhookAsync(formatWebhookStatusError(res.statusCode(), consoleError));
                         }
@@ -531,8 +593,8 @@ public final class Util {
     }
 
     private static final class WebhookThrowable extends RuntimeException {
-        private WebhookThrowable(final String err) {
-            super(err);
+        private WebhookThrowable(final String err, final Throwable cause) {
+            super(err, cause);
         }
     }
 }

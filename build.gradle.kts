@@ -12,7 +12,7 @@ tasks.jar {
 }
 
 group = "gb.paintdev"
-version = "b1.5.0-galaxy-pets"
+version = "b1.5.1-galaxy-things"
 
 repositories {
     mavenCentral()
